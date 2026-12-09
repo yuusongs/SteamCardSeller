@@ -4,10 +4,11 @@
 
 ## 当前版本
 
-- 版本：v1.0.0（versionCode 1），正式签名发布
+- 版本：v1.0.1（versionCode 2），正式签名发布
 - 包名：`com.yuusongs.steamcardseller`（**已从 `com.example.steamcardseller` 改名**）
 - GitHub：https://github.com/yuusongs/SteamCardSeller
-- Release：https://github.com/yuusongs/SteamCardSeller/releases/tag/v1.0.0
+- Release：https://github.com/yuusongs/SteamCardSeller/releases/tag/v1.0.1
+- 上一版：v1.0.0（versionCode 1），同一签名密钥，可覆盖升级
 
 ## 本地路径
 
@@ -15,16 +16,24 @@
 - 本地构建镜像：`/storage/emulated/0/Download/SteamCardSeller/`
 - 发布密钥：`/storage/emulated/0/Download/SteamCardSeller/keystore/steamcardseller-release.jks`
 - 密钥密码：`/storage/emulated/0/Download/SteamCardSeller/keystore/password.txt`
-- 发布 APK：`/workspace/SteamCardSeller-v1.0.0-release.apk`
-- 源码 ZIP：`/workspace/SteamCardSeller-v1.0.0-source.zip`
-- 手机下载目录副本：`/storage/emulated/0/Download/SteamCardSeller-v1.0.0-release.apk`
+- 发布 APK：`/workspace/SteamCardSeller-v1.0.1-release.apk`
+- 手机下载目录副本：`/storage/emulated/0/Download/SteamCardSeller-v1.0.1-release.apk`
+- 定价校验脚本：`tools/verify_pricing.py`（改定价逻辑后必须跑一遍）
 
 ## Git 状态
 
-- 远端 main **只有一个根提交** `94c00b9`，无父提交（v3.x 历史已重写）
-- 本地分支：`fresh-main`（当前，与 origin/main 同步）、`main`（旧的 v3.2.0 指针）、`backup-before-reset`
+- 远端 main 历史：`94c00b9`（v1.0.0）→ `6afc80b`（交接文档）→ `9929366`（v1.0.1 修复）
+- 本地分支：`main` 与 `fresh-main` 均指向 `9929366`，与 origin/main 同步；`backup-before-reset` 保留旧 v3.2.0 指针
+- **v1.0.1 已通过 PR #1 合并（squash），不再有 v1.0.0 时代的单提交历史**
 - 旧的 v3.1.1 / v3.2.0 Release 已删除
-- **本地分支名是 `fresh-main`，不是 `main`**，提交前用 `git branch --show-current` 确认
+
+## v1.0.1 修复内容（2026-12-09 代码审计发现）
+
+1. **自动确认此前必然失败**：原实现请求 `/mobileconf/multiconfirm`，该端点不存在（实测 HTTP 404）。已改为 POST `/mobileconf/multiajaxop`，并对齐官方客户端的 tag=accept / op=allow / m=react 取值与官方 User-Agent。同时只处理 type=3 的市场挂单确认（原实现会把交易确认一起批掉），并改用 Steam 服务器时间计算确认密钥。
+2. **定价手续费算错**：原先按 1.15 一刀切反推实收，但 Steam 手续费是 5% + 10% **各自向下取整且各自最低 1 分**。导致「抢最低」在低价档实际挂出价等于当前最低价（抢不到），「最低价」模式有 5 个价格档实际挂出价高于目标价。已改为二分反解最大可行实收。
+3. **价格解析浮点截断**：¥0.29 被解析成 28 分、¥1.13 被解析成 112 分。已改用 BigDecimal + HALF_UP。
+4. **诊断报告无法导出**：用了 `Uri.fromFile`，Android 7+ 会抛 FileUriExposedException。已改用 FileProvider（新增 `res/xml/file_paths.xml` 与 manifest provider 声明）。
+5. 上架接口 429 缺少退避重试（已补）；补充 LICENSE（Apache-2.0）。
 
 ## 当前已实现
 
@@ -84,14 +93,19 @@ $ANDROID_HOME/build-tools/34.0.0/apksigner verify --min-sdk-version 23 --verbose
 
 ## 待办 / 可选升级
 
-- 项目自身 LICENSE 尚未选择（MIT / Apache-2.0 / GPL-3.0）
 - README 缺少实机截图
 - 当前仅支持 Steam 卡牌库存 `753/6`
 - 尚未支持 CS2 物品 `730/2`
 - 尚未内置代理设置，依赖系统 VPN / UU / Watt Toolkit
 - 可增加网络诊断页，测试登录、库存、图片域名连通性
-- 免手动确认未在真实挂单上跑通过一次，建议用便宜卡先验证
-- 上架接口遇到 HTTP 429 缺少自动退避重试（库存接口已有）
+- **免手动确认的端点问题已修好，但仍未在真实挂单上跑通过一次**，建议用便宜卡先验证一次
+- 未实现会话续期：`refreshToken` 已加密保存，但目前只用于换取 Cookie，没有用它做静默续期；Cookie 失效后需重新登录
+- 仓库没有 Gradle Wrapper（无 `gradlew`），构建需本机已装 Gradle 8.9
+
+## 已完成（v1.0.0 时代遗留，已在 v1.0.1 解决）
+
+- ~~项目自身 LICENSE 尚未选择~~ → 已选 Apache-2.0，仓库根目录 `LICENSE`
+- ~~上架接口遇到 HTTP 429 缺少自动退避重试~~ → 已补（库存接口本来就有）
 
 ## 安全注意
 

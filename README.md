@@ -81,4 +81,15 @@ Steam 官方的上架流程是给网页端设计的：一张一张点、每一�
 - 仓库：https://github.com/yuusongs/SteamCardSeller
 - 问题反馈：https://github.com/yuusongs/SteamCardSeller/issues
 - 第三方组件许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 本项目采用 [Apache License 2.0](LICENSE) 开源。
 - 本项目与 Valve Corporation 无关联，Steam 及相关商标归 Valve Corporation 所有。
+
+## 定价说明
+
+Steam 社区市场的手续费是 **5% 平台费 + 10% 发行商费**，两项各自向下取整且各自最低 1 分。
+本应用在设定价格时按这套真实规则反推卖家实收，因此：
+
+- 「抢最低」挂出的实际价格一定低于当前最低价；
+- 「最低价」「中位价」挂出的实际价格不会超过目标价。
+
+界面显示的「挂出价」是买家实付，「实收」是扣完手续费后你拿到手的金额，两者相差约 15%。
