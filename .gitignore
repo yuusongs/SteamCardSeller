@@ -11,6 +11,11 @@ local.properties
 keystore/
 password.txt
 
-# Steam 官方前端源文件已收录进仓库（见 tools/steam-reference/），
-# 它们由 Valve 公开 CDN 与 SteamDatabase/SteamTracking 镜像公开提供，
-# 收录在此仅作定价逻辑的核对依据。
+# Steam 官方前端源文件：仅本地留存作定价逻辑的核对依据，不随仓库分发。
+# 由 Valve 公开 CDN 与 SteamDatabase/SteamTracking 镜像公开提供，
+# 公开仓库转载仍属 redistribution，故排除在外。
+# 重新获取方式见 tools/steam-reference/README.md
+tools/steam-reference/economy_common.js
+tools/steam-reference/marketselldialog.js
+tools/steam-reference/market.js
+tools/steam-reference/market_ui_english.json

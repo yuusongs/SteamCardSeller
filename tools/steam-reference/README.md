@@ -13,7 +13,15 @@
 | `market.js` | 旧版市场页，`m_nMinPrice = 3 * wallet_market_minimum`（最低买家价） |
 | `market_ui_english.json` | 官方文案：`MyListings_Tooltip_BuyerPrice = "This is the price the buyer pays."` 等 |
 
-这些文件由 Valve 公开分发（见下），收录在此仅作定价逻辑的核对依据。
+## Valve 源文件不入库
+
+那四个 Valve 源文件**不随仓库分发**，只保留在本地开发环境：
+
+- 开发机：`/workspace/SteamCardSeller-git/tools/steam-reference/`
+- 手机存档：`Download/steam-reference/`
+
+它们由 Valve 公开分发，但公开仓库转载仍属 redistribution。
+收录它们的目的只是让定价改动有权威依据可查，不必对外分发。
 
 ## 怎么重新获取
 
