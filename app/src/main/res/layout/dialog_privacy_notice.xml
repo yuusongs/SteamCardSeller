@@ -26,7 +26,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
             android:lineSpacingExtra="4dp"
-            android:text="本应用需要使用你的 Steam 账号信息才能拉取库存并上架卡牌。请在使用前了解以下内容："
+            android:text="本应用是一个 Steam 集换式卡牌上架工具，需要连接你的 Steam 账号才能读取卡牌库存、查询价格并上架挂单。所有操作都由你在本机主动发起。"
             android:textColor="@color/text_sub"
             android:textSize="13sp" />
 
@@ -35,7 +35,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
             android:lineSpacingExtra="4dp"
-            android:text="· 我们会获取你的 Steam 登录凭据（Cookie、sessionid、refresh_token）以及你主动填写的令牌密钥，用于拉取库存、查询价格和上架挂单。&#10;· 上述信息使用 Android Keystore 中的 AES-256-GCM 密钥加密后，仅保存在你的设备本地。&#10;· 应用不会将账号凭据上传到任何第三方服务器，也不会用于除上述功能以外的用途。&#10;· 可选的诊断报告默认关闭；开启后仅在应用私有目录保存运行记录，保留 24 小时，且写入前会脱敏处理，不会自动上传任何内容。&#10;· 卸载应用会一并清除这些本地数据。"
+            android:text="· 登录方式由你选择：用 Steam 手机 App 扫码，或用 Steam 账号和密码。密码只会经过加密后发送给 Steam 用于登录，本应用不会保存你的密码。&#10;&#10;· 登录成功后，本应用会在你的手机上保存一份登录凭据（含 sessionid、refresh_token 等标识），用于维持登录状态和免手动确认挂单。这些内容使用 Android Keystore 中的 AES-256-GCM 密钥加密后保存在本机。&#10;&#10;· 如果你愿意，可以另外填写手机令牌的密钥（identity_secret），这样上架结束后应用能自动确认挂单。这串密钥只保存在本机。&#10;&#10;· 本应用不会把你的账号凭据、令牌密钥或卡牌信息上传到任何服务器，也不会用于交易、赠送等任何其他用途。&#10;&#10;· 本应用不含广告与第三方统计 SDK，运行时不采集你的浏览行为或使用数据。&#10;&#10;· 应用会访问 Steam 官方接口（登录、库存、行情、上架）以及 GitHub（仅用于检查是否有新版本）。&#10;&#10;· 可选的诊断记录默认关闭。开启后只在应用私有目录保存运行记录，保留 24 小时，写入前会脱敏处理，不会自动上传任何内容。&#10;&#10;· 卸载应用会一并清除上述所有本地数据。"
             android:textColor="@color/text_sub"
             android:textSize="13sp" />
 

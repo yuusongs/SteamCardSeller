@@ -164,6 +164,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun restoreSession() {
+        // 先修旧版本留下的脏数据：昵称字段里存的是账户名（登录标识）而非社区昵称。
+        // 不清掉的话，离线进入时昵称位置会一直显示成登录名。
+        try {
+            accountStore.purgeAccountNameAsNickname()
+        } catch (_: Exception) {
+            // 清理失败不应影响启动
+        }
         val savedAccount = try {
             accountStore.migrateLegacyIfNeeded()
         } catch (_: Exception) {
@@ -230,7 +237,16 @@ class MainActivity : AppCompatActivity() {
         cookies = account.cookies
         refreshToken = account.refreshToken
         accountName = account.accountName
-        currentAccount = account
+        // 双保险：加载账号时若昵称恰好等于账户名，说明是旧版本写入的脏数据，
+        // 直接丢弃，等联网抓取真实社区昵称后回填。
+        currentAccount = if (
+            account.nickname.isNotBlank() &&
+            account.nickname.trim() == account.accountName.trim()
+        ) {
+            account.copy(nickname = "")
+        } else {
+            account
+        }
         api = SteamApi(cookies)
 
         prefs().edit()
@@ -261,8 +277,9 @@ class MainActivity : AppCompatActivity() {
     private fun persistCurrentAccount() {
         if (loadingAccount || !SteamApi.isValidSteamId64(steamId) || cookies.isBlank()) return
         val existing = currentAccount
+        // 只用真正的社区昵称落库。账户名（登录标识）不是昵称，
+        // 一旦用它兜底写进 nickname，离线再进来就会显示成登录名。
         val knownNickname = existing?.nickname?.takeIf { it.isNotBlank() && it != "Steam 玩家" }
-            ?: accountName.takeIf { it.isNotBlank() }
         val account = StoredAccount(
             steamId = steamId,
             nickname = knownNickname ?: "",
@@ -546,8 +563,10 @@ class MainActivity : AppCompatActivity() {
         loginPanel.visibility = View.GONE
         webView.visibility = View.GONE
         mainPanel.visibility = View.VISIBLE
-        nicknameText.text = accountName.ifBlank { "Steam 玩家" }
-        profileNickname.text = accountName.ifBlank { "Steam 玩家" }
+        // 昵称位不显示账户名：账户名是登录标识，扫码登录时 Steam 返回的就是它。
+        // 真正可用的昵称由 loadProfile() 抓取后填入，这里先留空占位。
+        nicknameText.text = currentAccount?.nickname?.takeIf { it.isNotBlank() } ?: "Steam 玩家"
+        profileNickname.text = currentAccount?.nickname?.takeIf { it.isNotBlank() } ?: "Steam 玩家"
         steamIdText.text = "SteamID $steamId"
         profileSteamId.text = "SteamID $steamId"
         showInventoryTab()
@@ -755,9 +774,11 @@ class MainActivity : AppCompatActivity() {
             }
             if (requestSteamId != steamId) return@launch
             val fetchedNickname = profile.nickname.takeIf { it.isNotBlank() && it != "Steam 玩家" }
+            // 昵称位只能显示社区昵称（persona name），绝不用账户名兜底：
+            // 账户名是登录用的标识，扫码登录时 Steam 返回的也是它，
+            // 拿它填昵称位会让离线状态下显示成登录名而不是昵称。
             val displayName = fetchedNickname
                 ?: cachedNickname
-                ?: accountName.takeIf { it.isNotBlank() }
                 ?: "Steam 玩家"
             nicknameText.text = displayName
             profileNickname.text = displayName
@@ -766,7 +787,25 @@ class MainActivity : AppCompatActivity() {
             val finalAvatarUrl = profile.avatarUrl.ifBlank { cachedAvatarUrl }
             // 只有真正取到了新昵称才覆盖缓存，避免用占位名称抹掉已有资料。
             if (fetchedNickname != null) {
-                currentAccount = currentAccount?.copy(nickname = fetchedNickname, avatarUrl = finalAvatarUrl)
+                // 首次扫码登录时 currentAccount 可能还是 null，
+                // 直接用 copy 会得到 null，昵称就只落盘、内存里仍是空。
+                // 这里从已保存的账号记录重建，保证内存状态同步更新。
+                val base = currentAccount
+                    ?: accountStore.getCurrentAccount()
+                    ?: StoredAccount(
+                        steamId = requestSteamId,
+                        nickname = "",
+                        avatarUrl = "",
+                        cookies = cookies,
+                        sessionId = sessionId,
+                        refreshToken = refreshToken,
+                        accountName = accountName,
+                        identitySecret = identitySecretInput.text.toString().trim(),
+                        autoConfirm = autoConfirmSwitch.isChecked,
+                        normalMode = normalModeIndex,
+                        foilMode = foilModeIndex
+                    )
+                currentAccount = base.copy(nickname = fetchedNickname, avatarUrl = finalAvatarUrl)
                 accountStore.updateProfile(requestSteamId, fetchedNickname, finalAvatarUrl)
             }
 

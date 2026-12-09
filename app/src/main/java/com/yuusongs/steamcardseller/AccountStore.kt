@@ -90,6 +90,27 @@ class AccountStore(context: Context) {
         writeAccount(account.copy(nickname = nickname, avatarUrl = avatarUrl))
     } ?: Unit
 
+    /**
+     * 清理旧版本写入的脏数据：v1.0.0 / v1.0.1 在抓不到社区昵称时，
+     * 会把「账户名」（登录用的标识）当成昵称存进 nickname 字段。
+     * 表现就是离线状态下昵称位置显示成登录名而不是社区昵称。
+     *
+     * 这里把「昵称等于账户名」的记录清空昵称，等下次联网抓取真实昵称后回填。
+     * 真实昵称恰好和登录名相同的账号，清空后会重新抓回同一个值，无副作用。
+     */
+    fun purgeAccountNameAsNickname(): Int = safe {
+        var purged = 0
+        allStoredAccounts().forEach { account ->
+            val loginName = account.accountName.trim()
+            val nickname = account.nickname.trim()
+            if (loginName.isNotEmpty() && nickname == loginName) {
+                writeAccount(account.copy(nickname = ""))
+                purged++
+            }
+        }
+        purged
+    } ?: 0
+
     fun removeAccount(steamId: String) = safe {
         prefs.edit().remove("account:$steamId").apply()
         writeIds(readIds().filterNot { it == steamId })
