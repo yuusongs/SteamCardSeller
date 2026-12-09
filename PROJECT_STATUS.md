@@ -2,7 +2,7 @@
 
 更新时间：2026-12-09
 
-## 本轮改动（2026-12-09，未发布）
+## v1.0.3 已发布（2026-12-09）
 
 用户实测反馈的 5 个问题：
 
@@ -30,11 +30,13 @@
 
 ## 当前版本
 
-- 版本：v1.0.2（versionCode 3），正式签名发布
+- 版本：v1.0.3（versionCode 4），正式签名发布
 - 包名：`com.yuusongs.steamcardseller`（**已从 `com.example.steamcardseller` 改名**）
 - GitHub：https://github.com/yuusongs/SteamCardSeller
-- Release：https://github.com/yuusongs/SteamCardSeller/releases/tag/v1.0.2
-- 历史版本：v1.0.1、v1.0.0，同一签名密钥，可覆盖升级
+- Release：https://github.com/yuusongs/SteamCardSeller/releases/tag/v1.0.3
+- 历史版本：v1.0.2、v1.0.1、v1.0.0，同一签名密钥，可覆盖升级
+- 发布 APK：`/workspace/SteamCardSeller-v1.0.3-release.apk`（SHA-256 `0e84f9ed...7916d`）
+- 手机下载目录副本：`/storage/emulated/0/Download/SteamCardSeller-v1.0.3-release.apk`
 
 ## 本地路径
 
