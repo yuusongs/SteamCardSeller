@@ -5,17 +5,15 @@
 
 ## 本目录里有什么
 
-| 文件 | 是否随仓库分发 | 内容 |
-|---|---|---|
-| `bundle_urls.txt` | 是 | Steam 市场页与挂单页引用的 160 个前端 bundle 的完整 URL（公开地址） |
-| `economy_common.js` | **否** | `ToValidMarketPrice`（价格下限）、`CalculateFee`（手续费）、`GetTotalWithFees`（买家支付总价）、`GetItemPriceFromTotal`（反解实收） |
-| `marketselldialog.js` | **否** | 新版出售对话框：`ni`（取钱包下限）、`ri`/`ii`（价格夹取）、`oi`（含 fee_cap 封顶）、`$`（总价计算）、`ci`（反解） |
-| `market.js` | **否** | 旧版市场页，`m_nMinPrice = 3 * wallet_market_minimum`（最低买家价） |
-| `market_ui_english.json` | **否** | 官方文案：`MyListings_Tooltip_BuyerPrice = "This is the price the buyer pays."` 等 |
+| 文件 | 内容 |
+|---|---|
+| `bundle_urls.txt` | Steam 市场页与挂单页引用的 160 个前端 bundle 的完整 URL（公开地址） |
+| `economy_common.js` | `ToValidMarketPrice`（价格下限）、`CalculateFee`（手续费）、`GetTotalWithFees`（买家支付总价）、`GetItemPriceFromTotal`（反解实收） |
+| `marketselldialog.js` | 新版出售对话框：`ni`（取钱包下限）、`ri`/`ii`（价格夹取）、`oi`（含 fee_cap 封顶）、`$`（总价计算）、`ci`（反解） |
+| `market.js` | 旧版市场页，`m_nMinPrice = 3 * wallet_market_minimum`（最低买家价） |
+| `market_ui_english.json` | 官方文案：`MyListings_Tooltip_BuyerPrice = "This is the price the buyer pays."` 等 |
 
-**四个 Valve 源文件不在仓库里**，只保存在本地开发环境，且已列入 `.gitignore`。
-它们是 Valve 的代码 redistributed 需要谨慎，公开仓库不随分发；
-但保留它们是为了让定价改动有权威依据可查。
+这些文件由 Valve 公开分发（见下），收录在此仅作定价逻辑的核对依据。
 
 ## 怎么重新获取
 
