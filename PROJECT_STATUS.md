@@ -44,15 +44,17 @@
 - 本地构建镜像：`/storage/emulated/0/Download/SteamCardSeller/`
 - 发布密钥：`/storage/emulated/0/Download/SteamCardSeller/keystore/steamcardseller-release.jks`
 - 密钥密码：`/storage/emulated/0/Download/SteamCardSeller/keystore/password.txt`
-- 发布 APK：`/workspace/SteamCardSeller-v1.0.2-release.apk`
-- 手机下载目录副本：`/storage/emulated/0/Download/SteamCardSeller-v1.0.2-release.apk`
+- 发布 APK：`/workspace/SteamCardSeller-v1.0.3-release.apk`（SHA-256 `0e84f9ed...7916d`）
+- 手机下载目录副本：`/storage/emulated/0/Download/SteamCardSeller-v1.0.3-release.apk`
 - 定价校验脚本：`tools/verify_pricing.py`（改定价逻辑后必须跑一遍）
 - 昵称回归脚本：`tools/verify_nickname.py`（改昵称相关逻辑后必须跑一遍）
 
 ## Git 状态
 
-- 远端 main 历史：`94c00b9`(v1.0.0) → `6afc80b`(交接文档) → `9929366`(v1.0.1) → `7a74470`(文档) → `a9045c6`(昵称修复) → `4a43931`/`9fb2d47`/`2ef736a`(隐私文案三轮) → `04c2e55`(v1.0.2)
-- 本地分支 `main` 与 `fresh-main` 均指向 origin/main；`backup-before-reset` 保留旧 v3.2.0 指针。**提交前先 `git branch --show-current`**
+- 远端 main 历史：`94c00b9`(v1.0.0) → `6afc80b`(交接文档) → `9929366`(v1.0.1) → `7a74470`(文档) → `a9045c6`(昵称修复) → `4a43931`/`9fb2d47`/`2ef736a`(隐私文案三轮) → `04c2e55`(v1.0.2) → v1.0.3 系列
+- **正确的工作分支是 `fresh-main`**，它与 `origin/main` 同步；本地 `main` 是重置前的旧指针，落后若干个提交，**不要用 `main` 提交**
+- `backup-before-reset` 保留旧 v3.2.0 指针
+- **提交前先 `git branch --show-current`**，若不是 `fresh-main` 立即切换
 - v1.0.1 曾通过 PR #1 合并（squash），之后均为直接推 main
 
 ## v1.0.1 与 v1.0.2 修复内容（2026-12-09 代码审计发现）
@@ -101,7 +103,8 @@
 
 Debian proot 环境已配置好：
 
-- JDK 21：`/usr/lib/jvm/java-21-openjdk-*`
+- JDK：`/usr/lib/jvm/java-21-openjdk-arm64`（目录名含 21，但**实际运行时为 OpenJDK 25**，
+  构建已验证兼容；不要被目录名误导，以 `java -version` 输出为准）
 - Gradle 8.9：`/workspace/buildenv/gradle-8.9`
 - Android SDK 34：`/workspace/buildenv/android-sdk`
 - Gradle 缓存：`/workspace/buildenv/gradle-home`
@@ -115,8 +118,12 @@ export GRADLE_USER_HOME=/workspace/buildenv/gradle-home
 export SCS_STORE_PASSWORD="$(head -n1 /storage/emulated/0/Download/SteamCardSeller/keystore/password.txt | tr -d '\r\n')"
 export SCS_KEY_PASSWORD="$SCS_STORE_PASSWORD"
 cd /storage/emulated/0/Download/SteamCardSeller
-gradle assembleRelease --no-daemon
+gradle assembleRelease --no-daemon \
+  -Pandroid.aapt2FromMavenOverride=/workspace/buildenv/android-sdk/build-tools/34.0.0/aapt2
 ```
+
+**`-Pandroid.aapt2FromMavenOverride` 参数不可省略**：proot 环境下 AAPT2 daemon 起不来，
+不带该参数会报 `Daemon startup failed`。
 
 产物在 `app/build/outputs/apk/release/app-release.apk`。
 
