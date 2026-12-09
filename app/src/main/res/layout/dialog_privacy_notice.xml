@@ -16,7 +16,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="隐私说明"
+            android:text="隐私条款"
             android:textColor="@color/text"
             android:textSize="18sp"
             android:textStyle="bold" />
@@ -26,27 +26,32 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
             android:lineSpacingExtra="4dp"
-            android:text="这个应用是装在你手机上的一个 Steam 卡牌上架工具，用到的全部是它自己保管的数据：登录状态、卡牌列表、你填的令牌密钥。"
+            android:text="@string/privacy_intro"
             android:textColor="@color/text_sub"
             android:textSize="13sp" />
 
         <!--
-            条目顺序按「先交代清楚、再承诺、最后细节」排列：
+            正文取自 @string/privacy_body，与「关于」页的隐私条款页共用，
+            避免两处措辞出现差异。
 
-            1. 先说清数据只存在你手机上（消除「有人掌握我账号」的错觉）
-            2. 紧接着说这些数据不会交给 Steam 之外的任何人——把「凭据要经过 Steam
-               服务器」这个必要事实也讲清楚，避免读者自己脑补出更坏的情况
-            3. 再讲操作细节
+            条目顺序按「先界定范围、再作承诺、后述细节」排列：
 
-            主语一律用「这个应用」，不用「我们」：隐私声明里出现「我们」会让读者
-            误以为有个组织在收集他的数据，而不是一个装在手机上的程序。
+            1. 先明确受处理数据的范围与本地存储方式
+            2. 紧接着声明数据不向 Steam 之外的任何主体提供——并主动交代
+               「登录环节须经由 Steam 服务器」这一必要事实，避免使用者
+               另行推测更不利的可能
+            3. 最后说明具体技术实现
+
+            主语统一为「该应用」，不采用第一人称复数：隐私条款中出现
+            「我们」易被理解为某一主体在收集用户数据，而非用户本机
+            运行的应用程序。
         -->
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
             android:lineSpacingExtra="4dp"
-            android:text="· 登录状态、卡牌信息和令牌密钥全部只保存在你自己的手机里，卸载应用就会一起消失。&#10;&#10;· 这些数据不会交给 Steam 以外的任何人，也不会被出售或用于交易、赠送等其他用途。唯一会经过 Steam 服务器的是登录本身，就像在 Steam 官网登录一样，是账号正常工作的必要步骤。&#10;&#10;· 登录方式由你选择：用 Steam 手机 App 扫码，或用 Steam 账号和密码。密码只做加密后发送给 Steam 完成登录，这个应用不保存密码。&#10;&#10;· 登录凭据会用 Android Keystore 里的 AES-256-GCM 密钥加密后存在本机。&#10;&#10;· 手机令牌的密钥是可选的，只有填了它才能自动确认挂单；不填也能正常上架，只是要你到 Steam App 点一下确认。这串密钥同样只存在本机。&#10;&#10;· 这个应用不含广告，不接入第三方统计 SDK，不采集你的使用记录。&#10;&#10;· 除了 Steam 的官方接口，应用只会访问 GitHub 查有没有新版本，这个过程不携带任何登录信息。&#10;&#10;· 可选的诊断记录默认关闭。开启后只在应用私有目录保存运行记录，保留 24 小时，写入前会脱敏处理，不会自动上传任何内容。"
+            android:text="@string/privacy_body"
             android:textColor="@color/text_sub"
             android:textSize="13sp" />
 
@@ -57,7 +62,7 @@
             android:layout_marginTop="16dp"
             android:background="?attr/selectableItemBackground"
             android:padding="6dp"
-            android:text="查看完整隐私政策与开源仓库"
+            android:text="完整条款与开源仓库"
             android:textColor="@color/blue"
             android:textSize="13sp" />
 

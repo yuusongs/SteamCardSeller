@@ -46,6 +46,9 @@ class AboutActivity : AppCompatActivity() {
         findViewById<View>(R.id.aboutDiagnostics).setOnClickListener {
             startActivity(Intent(this, DiagnosticsActivity::class.java))
         }
+        findViewById<View>(R.id.aboutPrivacy).setOnClickListener {
+            startActivity(Intent(this, PrivacyActivity::class.java))
+        }
         findViewById<View>(R.id.aboutLicenses).setOnClickListener {
             licensesBody.visibility =
                 if (licensesBody.visibility == View.VISIBLE) View.GONE else View.VISIBLE
