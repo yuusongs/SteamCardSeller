@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="10dp"
+    android:background="@drawable/bg_card"
+    android:orientation="vertical"
+    android:padding="16dp"
+    android:visibility="gone">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="本应用使用了以下开源组件，均遵循 Apache License 2.0："
+        android:textColor="@color/text_sub"
+        android:textSize="12sp" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:lineSpacingExtra="4dp"
+        android:text="• AndroidX AppCompat / Core / RecyclerView / Lifecycle / SwipeRefreshLayout&#10;• Google Material Components for Android&#10;• OkHttp 4&#10;• Coil 2&#10;• ZXing (ZXing Core)&#10;• Kotlin Standard Library&#10;• Kotlinx Coroutines"
+        android:textColor="@color/text_sub"
+        android:textSize="12sp" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:lineSpacingExtra="3dp"
+        android:text="项目自身代码的许可证以仓库根目录 LICENSE 文件为准。若仓库尚未提供 LICENSE，则默认保留所有权利，不应视为已授权自由分发。"
+        android:textColor="@color/text_muted"
+        android:textSize="11sp" />
+</LinearLayout>

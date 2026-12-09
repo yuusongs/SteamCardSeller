@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 参照云挂卡纯黑高对比暗夜色系 -->
+    <color name="bg">#0A0B0E</color>
+    <color name="surface">#15171D</color>
+    <color name="surface_elevated">#1E2129</color>
+    <color name="surface_input">#101217</color>
+    <color name="stroke">#262A35</color>
+    <color name="stroke_subtle">#1C2029</color>
+    <color name="accent">#7ED957</color>
+    <color name="accent_soft">#1F7ED957</color>
+    <color name="blue">#29A8F2</color>
+    <color name="blue_soft">#1F29A8F2</color>
+    <color name="gold">#F0BE59</color>
+    <color name="gold_soft">#22F0BE59</color>
+    <color name="danger">#EF6461</color>
+    <color name="danger_soft">#22EF6461</color>
+    <color name="text">#F5F7FA</color>
+    <color name="text_sub">#8B92A3</color>
+    <color name="text_muted">#5B6273</color>
+    <color name="nav_bg">#111318</color>
+</resources>

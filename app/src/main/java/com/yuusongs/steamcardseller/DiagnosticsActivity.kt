@@ -1,0 +1,83 @@
+package com.yuusongs.steamcardseller
+
+import android.content.Intent
+import android.os.Bundle
+import android.widget.Button
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
+import java.io.File
+
+/** 诊断页：日志开关、导出入口与说明。 */
+class DiagnosticsActivity : AppCompatActivity() {
+
+    private lateinit var switch: SwitchCompat
+    private lateinit var status: TextView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_diagnostics)
+
+        switch = findViewById(R.id.diagnosticsSwitch)
+        status = findViewById(R.id.diagnosticsStatus)
+
+        findViewById<android.view.View>(R.id.diagnosticsBack).setOnClickListener { finish() }
+
+        switch.isChecked = Diagnostics.isEnabled()
+        switch.setOnCheckedChangeListener { _, checked ->
+            Diagnostics.setEnabled(this, checked)
+            toast(if (checked) "已开启，重启应用后生效" else "已关闭")
+            refresh()
+        }
+
+        findViewById<Button>(R.id.diagnosticsClear).setOnClickListener {
+            Diagnostics.clear(this)
+            toast("已清空")
+            refresh()
+        }
+
+        findViewById<android.view.View>(R.id.diagnosticsExportRow).setOnClickListener { exportReport() }
+
+        refresh()
+    }
+
+    private fun refresh() {
+        val files = Diagnostics.listFiles(this)
+        val size = Diagnostics.totalSize(this)
+        status.text = if (files.isEmpty()) {
+            "暂无可导出的记录。开启诊断日志并复现问题后，这里会出现可导出的内容。"
+        } else {
+            "已缓存最近 24 小时的日志，共 ${files.size} 份 · ${size / 1024} KB。" +
+                "点击生成报告并分享，遇到问题时把它发给开发者，能更快定位原因。"
+        }
+    }
+
+    private fun exportReport() {
+        val files = Diagnostics.listFiles(this)
+        if (files.isEmpty()) {
+            toast("暂无可导出的诊断记录")
+            return
+        }
+        val target = File(cacheDir, "SteamCardSeller-diagnostics.txt")
+        if (!Diagnostics.export(this, target)) {
+            toast("导出失败")
+            return
+        }
+        val share = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Steam 卖卡助手 诊断报告")
+            putExtra(Intent.EXTRA_STREAM, android.net.Uri.fromFile(target))
+            putExtra(Intent.EXTRA_TEXT, "诊断报告已做脱敏处理，不含账号凭据信息。")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            startActivity(Intent.createChooser(share, "导出诊断报告"))
+        } catch (_: Exception) {
+            toast("未找到可分享的应用")
+        }
+    }
+
+    private fun toast(message: String) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
+    }
+}

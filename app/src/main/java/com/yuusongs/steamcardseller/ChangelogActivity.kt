@@ -1,0 +1,115 @@
+package com.yuusongs.steamcardseller
+
+import android.os.Bundle
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import kotlin.math.roundToInt
+
+/** 更新日志页。 */
+class ChangelogActivity : AppCompatActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_changelog)
+        findViewById<View>(R.id.changelogBack).setOnClickListener { finish() }
+        render(findViewById(R.id.changelogContent))
+    }
+
+    companion object {
+        private data class Group(val title: String, val items: List<String>)
+        private data class Release(val version: String, val date: String, val groups: List<Group>)
+
+        private val releases = listOf(
+            Release(
+                version = "1.0.0",
+                date = "2026-12-09",
+                groups = listOf(
+                    Group("核心功能", listOf(
+                        "批量上架：勾选一批卡统一上架，实时显示成功、失败与跳过数量",
+                        "定价与实收：普通卡与闪卡分别定价，支持单卡改价并实时显示预计实收",
+                        "免手动确认：填入本地令牌密钥后自动批量确认挂单",
+                        "多账号：保存多个账号并随时切换，各自独立保存凭据与设置"
+                    )),
+                    Group("价格参考", listOf(
+                        "最低价、中位价与 24 小时销量",
+                        "价格走势图与成交量柱状图，支持触摸查看任意时间点",
+                        "近一周、近一月与全部历史切换"
+                    )),
+                    Group("登录方式", listOf(
+                        "Steam 手机 App 扫码登录",
+                        "账号密码登录，支持手机令牌与邮箱验证码",
+                        "网页登录作为备用入口"
+                    )),
+                    Group("隐私", listOf(
+                        "登录凭据与令牌密钥经 AES-256-GCM 加密后仅保存在本机",
+                        "可选开启的诊断报告，仅保留 24 小时且已做脱敏处理"
+                    ))
+                )
+            )
+        )
+
+        fun render(container: LinearLayout) {
+            container.removeAllViews()
+            val context = container.context
+            val density = context.resources.displayMetrics.density
+            fun dp(value: Int) = (value * density).roundToInt()
+
+            releases.forEachIndexed { index, release ->
+                val card = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(18), dp(18), dp(18), dp(18))
+                    setBackgroundResource(R.drawable.bg_card)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = if (index == 0) 0 else dp(14) }
+                }
+                val header = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                header.addView(TextView(context).apply {
+                    text = "v${release.version}"
+                    setTextColor(resources.getColor(R.color.text, context.theme))
+                    textSize = 18f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                header.addView(TextView(context).apply {
+                    text = release.date
+                    setTextColor(resources.getColor(R.color.text_muted, context.theme))
+                    textSize = 11f
+                    gravity = Gravity.END
+                })
+                card.addView(header)
+                release.groups.forEach { group ->
+                    card.addView(TextView(context).apply {
+                        text = group.title
+                        setTextColor(resources.getColor(R.color.accent, context.theme))
+                        textSize = 13f
+                        setTypeface(typeface, android.graphics.Typeface.BOLD)
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = dp(16) }
+                    })
+                    group.items.forEach { item ->
+                        card.addView(TextView(context).apply {
+                            text = "•  $item"
+                            setTextColor(resources.getColor(R.color.text_sub, context.theme))
+                            textSize = 13f
+                            setLineSpacing(0f, 1.15f)
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT
+                            ).apply { topMargin = dp(7) }
+                        })
+                    }
+                }
+                container.addView(card)
+            }
+        }
+    }
+}

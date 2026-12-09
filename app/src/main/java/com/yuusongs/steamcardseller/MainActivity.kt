@@ -1,0 +1,1206 @@
+package com.yuusongs.steamcardseller
+
+import android.annotation.SuppressLint
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.View
+import android.webkit.CookieManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import coil.load
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.URLDecoder
+import java.util.Locale
+import java.util.UUID
+import kotlin.math.roundToLong
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var loginPanel: View
+    private lateinit var mainPanel: View
+    private lateinit var webView: WebView
+    private lateinit var qrGroup: View
+    private lateinit var passwordGroup: View
+    private lateinit var loginModeQr: TextView
+    private lateinit var loginModePassword: TextView
+    private lateinit var qrImage: ImageView
+    private lateinit var qrHint: TextView
+    private lateinit var qrRefresh: Button
+    private lateinit var qrCopy: Button
+    private lateinit var accountInput: EditText
+    private lateinit var passwordInput: EditText
+    private lateinit var guardInput: EditText
+    private lateinit var guardHint: TextView
+    private lateinit var loginBtn: Button
+    private lateinit var loginStatus: TextView
+    private lateinit var fallbackWebBtn: Button
+
+    private lateinit var inventoryPage: View
+    private lateinit var profilePage: View
+    private lateinit var avatarImage: ImageView
+    private lateinit var nicknameText: TextView
+    private lateinit var steamIdText: TextView
+    private lateinit var profileAvatar: ImageView
+    private lateinit var profileNickname: TextView
+    private lateinit var profileSteamId: TextView
+    private lateinit var refreshBtn: ImageView
+    private lateinit var normalOptions: LinearLayout
+    private lateinit var foilOptions: LinearLayout
+    private lateinit var filterAll: TextView
+    private lateinit var filterNormal: TextView
+    private lateinit var filterFoil: TextView
+    private lateinit var selectAllBtn: TextView
+    private lateinit var statsView: TextView
+    private lateinit var cardList: RecyclerView
+    private lateinit var bottomSellBar: View
+    private lateinit var selectionSummary: TextView
+    private lateinit var selectionEstimate: TextView
+    private lateinit var sellBtn: Button
+    private lateinit var navInventory: View
+    private lateinit var navProfile: View
+    private lateinit var autoConfirmSwitch: SwitchCompat
+    private lateinit var identitySecretInput: EditText
+
+    private lateinit var adapter: CardAdapter
+    private val allItems = mutableListOf<CardItem>()
+    private var api: SteamApi? = null
+    private var steamId = ""
+    private var sessionId = ""
+    private var cookies = ""
+    private var accountName = ""
+    private var refreshToken = ""
+    private var currentAccount: StoredAccount? = null
+    private var loadingAccount = false
+    private var authJob: Job? = null
+    private var qrSession: SteamAuth.QrSession? = null
+    private var credSession: SteamAuth.CredSession? = null
+    private var pendingAccount = ""
+    private var normalModeIndex = 0
+    private var foilModeIndex = 0
+    private var filterMode = 0 // 0=全部 1=普通 2=闪卡
+    private var refreshing = false
+    private var inventoryRequestId = 0L
+
+    private val normalLabels = listOf("抢最低", "最低价", "中位价")
+    private val foilLabels = listOf("暂不卖", "抢最低", "最低价", "中位价")
+
+    private val securePreferences by lazy { SecurePreferences(this) }
+    private val accountStore by lazy { AccountStore(this) }
+    private lateinit var accountSwitchLauncher: ActivityResultLauncher<Intent>
+    private fun prefs() = securePreferences
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        accountSwitchLauncher = registerForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            if (result.resultCode == RESULT_OK) {
+                val data = result.data
+                if (data?.getBooleanExtra(AccountSwitchActivity.EXTRA_ADD_ACCOUNT, false) == true) {
+                    prepareAddAccount()
+                } else {
+                    data?.getStringExtra(AccountSwitchActivity.EXTRA_STEAM_ID)?.let { selectedId ->
+                        if (selectedId != steamId) {
+                            persistCurrentAccount()
+                            accountStore.setCurrent(selectedId)
+                            accountStore.getCurrentAccount()?.let { applyAccount(it) }
+                        }
+                    }
+                }
+            }
+        }
+
+        Diagnostics.init(this)
+
+        setContentView(R.layout.activity_main)
+        bindViews()
+        setupOptions()
+        setupListeners()
+
+        adapter = CardAdapter(
+            mutableListOf(),
+            onItemClick = { showCardDetail(it) },
+            onSelectionChanged = { updateSelectionSummary() },
+            modeProvider = { modeFor(it) }
+        )
+        cardList.layoutManager = LinearLayoutManager(this)
+        cardList.adapter = adapter
+
+        PrivacyNotice.show(this) {
+            restoreSession()
+        }
+    }
+
+    private fun restoreSession() {
+        val savedAccount = try {
+            accountStore.migrateLegacyIfNeeded()
+        } catch (_: Exception) {
+            // Keystore or storage failure must never crash the app on launch.
+            null
+        }
+        if (savedAccount != null) {
+            applyAccount(savedAccount)
+        } else {
+            showLogin()
+            startQrLogin()
+        }
+    }
+
+    override fun onPause() {
+        try {
+            persistCurrentAccount()
+        } catch (_: Exception) {
+            // Ignore storage failures while leaving the screen.
+        }
+        super.onPause()
+    }
+
+    override fun onStop() {
+        // onStop is the last callback before the process may be killed, so persist here
+        // as well; the write is synchronous, so a swipe-away cannot lose the login state.
+        try {
+            persistCurrentAccount()
+        } catch (_: Exception) {
+            // Ignore storage failures while leaving the screen.
+        }
+        super.onStop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 切后台再回来时不要重新生成二维码：保留当前会话和已显示的码，
+        // 否则用户刚截的图会失效。只有会话已经结束才重新拉取。
+        if (qrSession != null && authJob?.isActive == true) return
+        if (qrSession != null && authJob?.isActive != true) {
+            // 会话已结束（超时或被取消），重新开始一次扫码流程。
+            startQrLogin()
+        }
+    }
+
+    private fun applyAccount(account: StoredAccount) {
+        try {
+            applyAccountInternal(account)
+        } catch (_: Exception) {
+            // Never let a storage/Keystore failure crash the app; fall back to the login page.
+            loadingAccount = false
+            resetSessionForLogin()
+        }
+    }
+
+    private fun applyAccountInternal(account: StoredAccount) {
+        loadingAccount = true
+        inventoryRequestId++
+        refreshing = false
+        authJob?.cancel()
+        CookieManager.getInstance().removeAllCookies(null)
+        steamId = account.steamId
+        sessionId = account.sessionId
+        cookies = account.cookies
+        refreshToken = account.refreshToken
+        accountName = account.accountName
+        currentAccount = account
+        api = SteamApi(cookies)
+
+        prefs().edit()
+            .putString("cookies", cookies)
+            .putString("steamId", steamId)
+            .putString("sessionId", sessionId)
+            .putString("refreshToken", refreshToken)
+            .putString("accountName", accountName)
+            .putString("identitySecret", account.identitySecret)
+            .putBoolean("autoConfirm", account.autoConfirm)
+            .putInt("normalMode", account.normalMode)
+            .putInt("foilMode", account.foilMode)
+            .apply()
+
+        autoConfirmSwitch.isChecked = account.autoConfirm
+        identitySecretInput.setText(account.identitySecret)
+        setupOptions()
+        allItems.clear()
+        adapter.items.clear()
+        adapter.notifyDataSetChanged()
+        updateSelectionSummary()
+        showMain()
+        loadingAccount = false
+        loadProfile()
+        refreshInventory(silent = true)
+    }
+
+    private fun persistCurrentAccount() {
+        if (loadingAccount || !SteamApi.isValidSteamId64(steamId) || cookies.isBlank()) return
+        val existing = currentAccount
+        val knownNickname = existing?.nickname?.takeIf { it.isNotBlank() && it != "Steam 玩家" }
+            ?: accountName.takeIf { it.isNotBlank() }
+        val account = StoredAccount(
+            steamId = steamId,
+            nickname = knownNickname ?: "",
+            avatarUrl = existing?.avatarUrl ?: "",
+            cookies = cookies,
+            sessionId = sessionId,
+            refreshToken = refreshToken.ifBlank { existing?.refreshToken.orEmpty() },
+            accountName = accountName,
+            identitySecret = identitySecretInput.text.toString().trim(),
+            autoConfirm = autoConfirmSwitch.isChecked,
+            normalMode = normalModeIndex,
+            foilMode = foilModeIndex
+        )
+        accountStore.saveAccount(account)
+        currentAccount = account
+    }
+
+    private fun prepareAddAccount() {
+        persistCurrentAccount()
+        resetSessionForLogin()
+        toast("请登录要添加的新账号")
+    }
+
+    private fun resetSessionForLogin() {
+        loadingAccount = true
+        inventoryRequestId++
+        refreshing = false
+        authJob?.cancel()
+        CookieManager.getInstance().removeAllCookies(null)
+        api = null
+        steamId = ""
+        sessionId = ""
+        cookies = ""
+        refreshToken = ""
+        accountName = ""
+        currentAccount = null
+        prefs().edit()
+            .remove("cookies")
+            .remove("steamId")
+            .remove("sessionId")
+            .remove("refreshToken")
+            .remove("accountName")
+            .remove("identitySecret")
+            .remove("autoConfirm")
+            .remove("normalMode")
+            .remove("foilMode")
+            .apply()
+        autoConfirmSwitch.isChecked = false
+        identitySecretInput.setText("")
+        setupOptions()
+        avatarImage.setImageResource(R.drawable.ic_avatar_placeholder)
+        profileAvatar.setImageResource(R.drawable.ic_avatar_placeholder)
+        nicknameText.text = "Steam 玩家"
+        profileNickname.text = "Steam 玩家"
+        steamIdText.text = ""
+        profileSteamId.text = ""
+        allItems.clear()
+        adapter.items.clear()
+        adapter.notifyDataSetChanged()
+        updateSelectionSummary()
+        showLogin()
+        loadingAccount = false
+        startQrLogin()
+    }
+
+    private fun bindViews() {
+        loginPanel = findViewById(R.id.loginPanel)
+        mainPanel = findViewById(R.id.mainPanel)
+        webView = findViewById(R.id.webView)
+        qrGroup = findViewById(R.id.qrGroup)
+        passwordGroup = findViewById(R.id.passwordGroup)
+        loginModeQr = findViewById(R.id.loginModeQr)
+        loginModePassword = findViewById(R.id.loginModePassword)
+        qrImage = findViewById(R.id.qrImage)
+        qrHint = findViewById(R.id.qrHint)
+        qrRefresh = findViewById(R.id.qrRefresh)
+        qrCopy = findViewById(R.id.qrCopy)
+        accountInput = findViewById(R.id.accountInput)
+        passwordInput = findViewById(R.id.passwordInput)
+        guardInput = findViewById(R.id.guardInput)
+        guardHint = findViewById(R.id.guardHint)
+        loginBtn = findViewById(R.id.loginBtn)
+        loginStatus = findViewById(R.id.loginStatus)
+        fallbackWebBtn = findViewById(R.id.fallbackWebBtn)
+
+        inventoryPage = findViewById(R.id.inventoryPage)
+        profilePage = findViewById(R.id.profilePage)
+        avatarImage = findViewById(R.id.avatarImage)
+        nicknameText = findViewById(R.id.nicknameText)
+        steamIdText = findViewById(R.id.steamIdText)
+        profileAvatar = findViewById(R.id.profileAvatar)
+        profileNickname = findViewById(R.id.profileNickname)
+        profileSteamId = findViewById(R.id.profileSteamId)
+        refreshBtn = findViewById(R.id.refreshBtn)
+        normalOptions = findViewById(R.id.normalOptions)
+        foilOptions = findViewById(R.id.foilOptions)
+        filterAll = findViewById(R.id.filterAll)
+        filterNormal = findViewById(R.id.filterNormal)
+        filterFoil = findViewById(R.id.filterFoil)
+        selectAllBtn = findViewById(R.id.selectAllBtn)
+        statsView = findViewById(R.id.statsView)
+        cardList = findViewById(R.id.cardList)
+        bottomSellBar = findViewById(R.id.bottomSellBar)
+        selectionSummary = findViewById(R.id.selectionSummary)
+        selectionEstimate = findViewById(R.id.selectionEstimate)
+        sellBtn = findViewById(R.id.sellBtn)
+        navInventory = findViewById(R.id.navInventory)
+        navProfile = findViewById(R.id.navProfile)
+        autoConfirmSwitch = findViewById(R.id.autoConfirmSwitch)
+        identitySecretInput = findViewById(R.id.identitySecretInput)
+    }
+
+    private fun setupListeners() {
+        loginModeQr.setOnClickListener {
+            authJob?.cancel()
+            qrGroup.visibility = View.VISIBLE
+            passwordGroup.visibility = View.GONE
+            loginModeQr.setBackgroundResource(R.drawable.bg_segment_active)
+            loginModeQr.setTextColor(ContextCompat.getColor(this, R.color.blue))
+            loginModePassword.setBackgroundColor(Color.TRANSPARENT)
+            loginModePassword.setTextColor(ContextCompat.getColor(this, R.color.text_sub))
+            loginStatus.text = ""
+            startQrLogin()
+        }
+        loginModePassword.setOnClickListener {
+            authJob?.cancel()
+            qrGroup.visibility = View.GONE
+            passwordGroup.visibility = View.VISIBLE
+            loginModePassword.setBackgroundResource(R.drawable.bg_segment_active)
+            loginModePassword.setTextColor(ContextCompat.getColor(this, R.color.blue))
+            loginModeQr.setBackgroundColor(Color.TRANSPARENT)
+            loginModeQr.setTextColor(ContextCompat.getColor(this, R.color.text_sub))
+            loginStatus.text = ""
+            accountInput.setText(prefs().getString("lastAccount", "") ?: "")
+        }
+        qrRefresh.setOnClickListener { startQrLogin() }
+        qrCopy.setOnClickListener {
+            val url = qrSession?.challengeUrl ?: return@setOnClickListener
+            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Steam 登录链接", url))
+            toast("登录链接已复制")
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage("com.valvesoftware.android.steam.community"))
+            } catch (_: Exception) {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+        }
+        loginBtn.setOnClickListener { startCredentialLogin() }
+        fallbackWebBtn.setOnClickListener { showWebLogin() }
+
+        refreshBtn.setOnClickListener { refreshInventory() }
+        filterAll.setOnClickListener { setFilter(0) }
+        filterNormal.setOnClickListener { setFilter(1) }
+        filterFoil.setOnClickListener { setFilter(2) }
+        selectAllBtn.setOnClickListener { toggleSelectAll() }
+        sellBtn.setOnClickListener { sellItems(allItems.filter { it.selected }) }
+
+        navInventory.setOnClickListener { showInventoryTab() }
+        navProfile.setOnClickListener { showProfileTab() }
+        findViewById<View>(R.id.aboutRow).setOnClickListener { startActivity(Intent(this, AboutActivity::class.java)) }
+        findViewById<Button>(R.id.confirmHelpBtn).setOnClickListener { showConfirmHelp() }
+        findViewById<TextView>(R.id.aboutVersionHint).text = "v${BuildConfig.VERSION_NAME}"
+        findViewById<View>(R.id.diagnosticsRow).setOnClickListener {
+            startActivity(Intent(this, DiagnosticsActivity::class.java))
+        }
+        findViewById<Button>(R.id.switchAccountBtn).setOnClickListener {
+            persistCurrentAccount()
+            accountSwitchLauncher.launch(Intent(this, AccountSwitchActivity::class.java))
+        }
+        findViewById<Button>(R.id.logoutBtn).setOnClickListener { confirmLogout() }
+
+        autoConfirmSwitch.isChecked = prefs().getBoolean("autoConfirm", false)
+        identitySecretInput.setText(prefs().getString("identitySecret", "") ?: "")
+        autoConfirmSwitch.setOnCheckedChangeListener { _, checked ->
+            prefs().edit().putBoolean("autoConfirm", checked).apply()
+            persistCurrentAccount()
+            if (checked && identitySecretInput.text.isNullOrBlank()) {
+                toast("已开启免手动确认，但还需在下方填入令牌密钥；不填则仍需在 Steam App 手动确认")
+            }
+        }
+        identitySecretInput.setOnFocusChangeListener { _, hasFocus ->
+            if (!hasFocus) saveSecret()
+        }
+    }
+
+    private fun setupOptions() {
+        normalModeIndex = prefs().getInt("normalMode", 0).coerceIn(0, normalLabels.lastIndex)
+        foilModeIndex = prefs().getInt("foilMode", 0).coerceIn(0, foilLabels.lastIndex)
+        buildSegments(normalOptions, normalLabels, normalModeIndex, false) { index ->
+            normalModeIndex = index
+            prefs().edit().putInt("normalMode", index).apply()
+            persistCurrentAccount()
+            refreshSegments()
+            onPricingChanged()
+        }
+        buildSegments(foilOptions, foilLabels, foilModeIndex, true) { index ->
+            foilModeIndex = index
+            prefs().edit().putInt("foilMode", index).apply()
+            persistCurrentAccount()
+            refreshSegments()
+            onPricingChanged()
+        }
+    }
+
+    private fun buildSegments(
+        parent: LinearLayout,
+        labels: List<String>,
+        selected: Int,
+        gold: Boolean,
+        onSelect: (Int) -> Unit
+    ) {
+        parent.removeAllViews()
+        labels.forEachIndexed { index, label ->
+            val tv = TextView(this)
+            tv.text = label
+            tv.gravity = android.view.Gravity.CENTER
+            tv.textSize = 11f
+            tv.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                marginStart = if (index == 0) 0 else dp(2)
+                marginEnd = if (index == labels.lastIndex) 0 else dp(2)
+            }
+            tv.setOnClickListener { onSelect(index) }
+            parent.addView(tv)
+        }
+        refreshSegments()
+    }
+
+    private fun refreshSegments() {
+        styleSegments(normalOptions, normalLabels, normalModeIndex, false)
+        styleSegments(foilOptions, foilLabels, foilModeIndex, true)
+    }
+
+    private fun styleSegments(parent: LinearLayout, labels: List<String>, selected: Int, gold: Boolean) {
+        for (i in labels.indices) {
+            val tv = parent.getChildAt(i) as? TextView ?: continue
+            val active = i == selected
+            tv.setBackgroundResource(
+                when {
+                    !active -> android.R.color.transparent
+                    gold -> R.drawable.bg_segment_active_gold
+                    else -> R.drawable.bg_segment_active
+                }
+            )
+            tv.setTextColor(
+                ContextCompat.getColor(
+                    this,
+                    when {
+                        active && gold -> R.color.gold
+                        active -> R.color.blue
+                        else -> R.color.text_sub
+                    }
+                )
+            )
+        }
+    }
+
+    private fun onPricingChanged() {
+        adapter.notifyDataSetChanged()
+        updateSelectionSummary()
+    }
+
+    private fun modeFor(item: CardItem): Int {
+        if (!item.isFoil) return normalModeIndex
+        return when (foilModeIndex) {
+            0 -> -1
+            1 -> 0
+            2 -> 1
+            else -> 2
+        }
+    }
+
+    // ---------- 登录 ----------
+
+    private fun showLogin() {
+        webView.visibility = View.GONE
+        loginPanel.visibility = View.VISIBLE
+        mainPanel.visibility = View.GONE
+    }
+
+    private fun showMain() {
+        loginPanel.visibility = View.GONE
+        webView.visibility = View.GONE
+        mainPanel.visibility = View.VISIBLE
+        nicknameText.text = accountName.ifBlank { "Steam 玩家" }
+        profileNickname.text = accountName.ifBlank { "Steam 玩家" }
+        steamIdText.text = "SteamID $steamId"
+        profileSteamId.text = "SteamID $steamId"
+        showInventoryTab()
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun showWebLogin() {
+        authJob?.cancel()
+        loginPanel.visibility = View.GONE
+        webView.visibility = View.VISIBLE
+        webView.settings.javaScriptEnabled = true
+        webView.settings.domStorageEnabled = true
+        webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                tryGrabCookies()
+            }
+        }
+        webView.loadUrl("https://steamcommunity.com/login/home/")
+    }
+
+    private fun tryGrabCookies() {
+        val cookie = CookieManager.getInstance().getCookie("https://steamcommunity.com") ?: return
+        if (!cookie.contains("steamLoginSecure")) return
+        val map = cookie.split("; ").associate {
+            val i = it.indexOf('=')
+            if (i < 0) "" to "" else it.substring(0, i) to it.substring(i + 1)
+        }
+        val secure = map["steamLoginSecure"] ?: return
+        val id = URLDecoder.decode(secure, "UTF-8").substringBefore("||")
+        if (id.isBlank()) return
+        sessionId = map["sessionid"]?.takeIf { it.isNotBlank() }
+            ?: UUID.randomUUID().toString().replace("-", "")
+        saveLogin(SteamAuth.LoginTokens(id, sessionId, cookie, "", ""))
+    }
+
+    private fun startQrLogin() {
+        authJob?.cancel()
+        qrSession = null
+        qrImage.setImageResource(android.R.color.transparent)
+        qrHint.text = "正在获取 Steam 登录二维码…"
+        loginStatus.text = ""
+        authJob = lifecycleScope.launch {
+            try {
+                val session = withContext(Dispatchers.IO) { SteamAuth.beginQrSession() }
+                qrSession = session
+                renderQr(session.challengeUrl)
+                qrHint.text = "请打开 Steam 手机 App 扫码，或在手机上确认登录"
+                loginStatus.text = "等待 Steam 确认…"
+                pollAndFinish(session.clientId, session.requestId, "", session.intervalSec)
+            } catch (e: Exception) {
+                if (isActive) {
+                    qrHint.text = "二维码获取失败，请点刷新重试"
+                    loginStatus.text = e.message ?: "网络异常"
+                }
+            }
+        }
+    }
+    private fun renderQr(url: String) {
+        try {
+            val matrix = QRCodeWriter().encode(url, BarcodeFormat.QR_CODE, 512, 512)
+            val bmp = Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
+            for (x in 0 until matrix.width) {
+                for (y in 0 until matrix.height) {
+                    bmp.setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
+                }
+            }
+            qrImage.setImageBitmap(bmp)
+        } catch (_: Exception) {
+            qrHint.text = "二维码绘制失败，请点刷新重试"
+        }
+    }
+
+    private fun startCredentialLogin() {
+        val account = accountInput.text.toString().trim()
+        val password = passwordInput.text.toString()
+        val code = guardInput.text.toString().trim()
+        if (account.isBlank() || password.isBlank()) {
+            loginStatus.text = "请输入 Steam 账号和密码"
+            return
+        }
+        pendingAccount = account
+        prefs().edit().putString("lastAccount", account).apply()
+        loginBtn.isEnabled = false
+        loginStatus.text = "正在连接 Steam…"
+        authJob?.cancel()
+        authJob = lifecycleScope.launch {
+            try {
+                val session = withContext(Dispatchers.IO) {
+                    SteamAuth.beginCredentialsSession(account, password)
+                }
+                credSession = session
+                val hasCodeGuard = session.guardTypes.any { it == 2 || it == 3 }
+                if (hasCodeGuard && code.isBlank()) {
+                    guardInput.visibility = View.VISIBLE
+                    guardHint.visibility = View.VISIBLE
+                    guardHint.text = if (session.guardTypes.contains(3)) {
+                        "请输入 Steam 手机令牌当前显示的 5 位验证码"
+                    } else {
+                        "请输入 Steam 邮箱收到的最新验证码"
+                    }
+                    loginStatus.text = "需要二次验证"
+                    loginBtn.text = "提交验证码并登录"
+                    loginBtn.isEnabled = true
+                    return@launch
+                }
+                if (code.isNotBlank()) {
+                    val codeType = if (session.guardTypes.contains(3)) 3 else 2
+                    withContext(Dispatchers.IO) {
+                        SteamAuth.submitGuardCode(session.clientId, session.steamId, code, codeType)
+                    }
+                } else if (session.guardTypes.contains(4)) {
+                    loginStatus.text = "请在 Steam 手机 App 中确认本次登录"
+                }
+                loginBtn.text = "正在登录…"
+                pollAndFinish(session.clientId, session.requestId, account, session.intervalSec)
+            } catch (e: Exception) {
+                Diagnostics.logFailure("登录 Steam", e)
+                loginStatus.text = e.message ?: "登录失败，请稍后重试"
+                loginBtn.text = "登录 Steam"
+                loginBtn.isEnabled = true
+            }
+        }
+    }
+
+    private suspend fun pollAndFinish(
+        clientId: Long,
+        requestId: ByteArray,
+        expectedAccount: String,
+        intervalSec: Float,
+        allowChallengeRefresh: Boolean = false
+    ) {
+        var cid = clientId
+        var rid = requestId
+        val waitMs = (intervalSec.coerceIn(2f, 8f) * 1000).toLong()
+        repeat(100) {
+            val result = withContext(Dispatchers.IO) { SteamAuth.pollStatus(cid, rid) }
+            if (result.newClientId != 0L) cid = result.newClientId
+            // Steam 会在会话空闲时轮换 challenge URL。扫码登录必须保持二维码稳定，
+            // 否则用户刚截的图会作废；只有用户主动点刷新时才允许换码。
+            if (allowChallengeRefresh && result.newChallengeUrl.isNotBlank()) {
+                qrSession = qrSession?.copy(challengeUrl = result.newChallengeUrl)
+                withContext(Dispatchers.Main) { renderQr(result.newChallengeUrl) }
+            }
+            if (result.refreshToken.isNotBlank()) {
+                val name = expectedAccount.ifBlank { result.accountName }
+                val tokens = withContext(Dispatchers.IO) {
+                    SteamAuth.finalizeToCookies(result.refreshToken, name)
+                }
+                saveLogin(tokens)
+                return
+            }
+            delay(waitMs)
+        }
+        throw IllegalStateException("登录等待超时，请刷新二维码或重新登录")
+    }
+
+    private fun saveLogin(tokens: SteamAuth.LoginTokens) {
+        if (!SteamApi.isValidSteamId64(tokens.steamId)) {
+            loginBtn.isEnabled = true
+            loginBtn.text = "登录 Steam"
+            toast("Steam 返回了无法识别的账号信息，请重新登录")
+            return
+        }
+        steamId = tokens.steamId
+        sessionId = tokens.sessionId
+        cookies = tokens.cookies
+        refreshToken = tokens.refreshToken
+        accountName = tokens.accountName
+        currentAccount = currentAccount?.takeIf { it.steamId == steamId }
+        persistCurrentAccount()
+        api = SteamApi(cookies)
+        loginBtn.isEnabled = true
+        loginBtn.text = "登录 Steam"
+        showMain()
+        loadProfile()
+        refreshInventory(silent = true)
+        toast("登录成功")
+    }
+
+    private fun loadProfile() {
+        if (steamId.isBlank()) return
+        val requestSteamId = steamId
+        val cachedAvatarUrl = currentAccount?.avatarUrl?.takeIf { it.isNotBlank() }
+            ?: if (prefs().getString("cachedAvatarSteamId", "") == requestSteamId) {
+                prefs().getString("cachedAvatarUrl", "") ?: ""
+            } else {
+                ""
+            }
+        if (cachedAvatarUrl.isBlank()) {
+            avatarImage.setImageResource(R.drawable.ic_avatar_placeholder)
+            profileAvatar.setImageResource(R.drawable.ic_avatar_placeholder)
+        } else {
+            loadAvatar(cachedAvatarUrl)
+        }
+
+        lifecycleScope.launch {
+            val cachedNickname = currentAccount?.nickname?.takeIf { it.isNotBlank() && it != "Steam 玩家" }
+            val profile = withContext(Dispatchers.IO) {
+                try {
+                    SteamApi(cookies).fetchProfile(requestSteamId)
+                } catch (_: Exception) {
+                    // 无网络或请求失败时保留已缓存的资料，不要退化成占位名称。
+                    SteamProfile(requestSteamId, cachedNickname ?: "", "")
+                }
+            }
+            if (requestSteamId != steamId) return@launch
+            val fetchedNickname = profile.nickname.takeIf { it.isNotBlank() && it != "Steam 玩家" }
+            val displayName = fetchedNickname
+                ?: cachedNickname
+                ?: accountName.takeIf { it.isNotBlank() }
+                ?: "Steam 玩家"
+            nicknameText.text = displayName
+            profileNickname.text = displayName
+            steamIdText.text = "SteamID $steamId"
+            profileSteamId.text = "SteamID $steamId"
+            val finalAvatarUrl = profile.avatarUrl.ifBlank { cachedAvatarUrl }
+            // 只有真正取到了新昵称才覆盖缓存，避免用占位名称抹掉已有资料。
+            if (fetchedNickname != null) {
+                currentAccount = currentAccount?.copy(nickname = fetchedNickname, avatarUrl = finalAvatarUrl)
+                accountStore.updateProfile(requestSteamId, fetchedNickname, finalAvatarUrl)
+            }
+
+            if (profile.avatarUrl.isNotBlank()) {
+                prefs().edit()
+                    .putString("cachedAvatarSteamId", steamId)
+                    .putString("cachedAvatarUrl", profile.avatarUrl)
+                    .apply()
+                loadAvatar(profile.avatarUrl)
+            } else if (cachedAvatarUrl.isBlank()) {
+                avatarImage.setImageResource(R.drawable.ic_avatar_placeholder)
+                profileAvatar.setImageResource(R.drawable.ic_avatar_placeholder)
+            }
+        }
+    }
+
+    private fun loadAvatar(url: String) {
+        avatarImage.load(url) {
+            crossfade(true)
+            placeholder(R.drawable.ic_avatar_placeholder)
+            error(R.drawable.ic_avatar_placeholder)
+        }
+        profileAvatar.load(url) {
+            crossfade(true)
+            placeholder(R.drawable.ic_avatar_placeholder)
+            error(R.drawable.ic_avatar_placeholder)
+        }
+    }
+
+    private fun confirmLogout() {
+        val remaining = accountStore.listAccounts().filterNot { it.steamId == steamId }
+        AlertDialog.Builder(this)
+            .setTitle("退出当前账号？")
+            .setMessage(
+                if (remaining.isEmpty()) {
+                    "将清除本机保存的当前账号登录状态。"
+                } else {
+                    "将移除当前账号，并切换到另一个已保存账号。"
+                }
+            )
+            .setNegativeButton("取消", null)
+            .setPositiveButton("退出") { _, _ ->
+                if (steamId.isNotBlank()) accountStore.removeAccount(steamId)
+                if (remaining.isNotEmpty()) {
+                    applyAccount(remaining.first())
+                    toast("已切换到其他账号")
+                } else {
+                    resetSessionForLogin()
+                }
+            }
+            .show()
+    }
+
+    // ---------- 库存 ----------
+
+    private fun refreshInventory(silent: Boolean = false) {
+        val currentApi = api ?: return
+        if (refreshing) return
+        val requestId = ++inventoryRequestId
+        val requestSteamId = steamId
+        refreshing = true
+        if (!silent) statsView.text = "正在拉取库存…"
+        lifecycleScope.launch {
+            try {
+                val cards = withContext(Dispatchers.IO) {
+                    currentApi.fetchInventory(requestSteamId) { message ->
+                        lifecycleScope.launch(Dispatchers.Main) {
+                            if (requestId == inventoryRequestId && requestSteamId == steamId) {
+                                statsView.text = message
+                            }
+                        }
+                    }
+                }
+                if (requestId != inventoryRequestId || requestSteamId != steamId) return@launch
+                allItems.clear()
+                allItems.addAll(cards)
+                applyFilter()
+                val foilCount = cards.count { it.isFoil }
+                statsView.text = "共 ${cards.size} 张 · 普通 ${cards.size - foilCount} 张 · 闪卡 $foilCount 张"
+
+                val unique = cards.map { it.hashName }.distinct()
+                val priceMap = HashMap<String, PriceInfo?>()
+                for ((index, name) in unique.withIndex()) {
+                    if (requestId != inventoryRequestId || requestSteamId != steamId) return@launch
+                    priceMap[name] = withContext(Dispatchers.IO) { currentApi.fetchPrice(name) }
+                    if (index % 5 == 0) {
+                        withContext(Dispatchers.Main) {
+                            if (requestId == inventoryRequestId && requestSteamId == steamId) {
+                                statsView.text = "正在查询价格 ${index + 1}/${unique.size}…"
+                            }
+                        }
+                    }
+                    delay(350)
+                }
+                if (requestId != inventoryRequestId || requestSteamId != steamId) return@launch
+                cards.forEach { card ->
+                    val price = priceMap[card.hashName]
+                    card.lowestCents = price?.lowest ?: -1
+                    card.medianCents = price?.median ?: -1
+                    card.volume24h = price?.volume ?: -1
+                }
+                withContext(Dispatchers.Main) {
+                    if (requestId == inventoryRequestId && requestSteamId == steamId) {
+                        adapter.notifyDataSetChanged()
+                        updateSelectionSummary()
+                        statsView.text = "共 ${cards.size} 张 · 普通 ${cards.size - foilCount} 张 · 闪卡 $foilCount 张"
+                    }
+                }
+            } catch (e: Exception) {
+                Diagnostics.logFailure("拉取库存", e)
+                withContext(Dispatchers.Main) {
+                    if (requestId == inventoryRequestId && requestSteamId == steamId) {
+                        statsView.text = e.message ?: "库存拉取失败"
+                        if (!silent) toast(e.message ?: "库存拉取失败")
+                    }
+                }
+            } finally {
+                if (requestId == inventoryRequestId) refreshing = false
+            }
+        }
+    }
+
+    private fun setFilter(mode: Int) {
+        filterMode = mode
+        applyFilter()
+    }
+
+    private fun applyFilter() {
+        adapter.items.clear()
+        adapter.items.addAll(
+            allItems.filter {
+                when (filterMode) {
+                    1 -> !it.isFoil
+                    2 -> it.isFoil
+                    else -> true
+                }
+            }
+        )
+        adapter.notifyDataSetChanged()
+        styleFilter()
+        updateSelectionSummary()
+    }
+
+    private fun styleFilter() {
+        styleFilterButton(filterAll, filterMode == 0)
+        styleFilterButton(filterNormal, filterMode == 1)
+        styleFilterButton(filterFoil, filterMode == 2)
+    }
+
+    private fun styleFilterButton(view: TextView, active: Boolean) {
+        view.setBackgroundResource(if (active) R.drawable.bg_segment_active else R.drawable.bg_btn_ghost)
+        view.setTextColor(ContextCompat.getColor(this, if (active) R.color.blue else R.color.text_sub))
+    }
+
+    private fun toggleSelectAll() {
+        val target = adapter.items.any { !it.selected }
+        adapter.items.forEach { it.selected = target }
+        adapter.notifyDataSetChanged()
+        updateSelectionSummary()
+    }
+
+    private fun updateSelectionSummary() {
+        val selected = allItems.filter { it.selected }
+        var sum = 0.0
+        selected.forEach { item ->
+            val mode = modeFor(item)
+            if (item.customBuyerCents != null) {
+                sum += effectiveReceiveCents(item, 0) / 100.0 * item.amount
+            } else if (item.lowestCents >= 0 && mode >= 0) {
+                sum += receiveCents(item, mode) / 100.0 * item.amount
+            }
+        }
+        selectionSummary.text = "已选 ${selected.size} 张"
+        selectionEstimate.text = "预计到手 ¥%.2f".format(sum)
+    }
+
+    // ---------- 详情 ----------
+
+    private fun showCardDetail(item: CardItem) {
+        val currentApi = api ?: return
+        val dialog = BottomSheetDialog(this, R.style.DarkBottomSheet)
+        val view = layoutInflater.inflate(R.layout.sheet_card_detail, null)
+        dialog.setContentView(view)
+        val icon = view.findViewById<ImageView>(R.id.dIcon)
+        val name = view.findViewById<TextView>(R.id.dName)
+        val game = view.findViewById<TextView>(R.id.dGame)
+        val info = view.findViewById<TextView>(R.id.dInfo)
+        val chart = view.findViewById<ChartView>(R.id.dChart)
+        val week = view.findViewById<Button>(R.id.dWeek)
+        val month = view.findViewById<Button>(R.id.dMonth)
+        val all = view.findViewById<Button>(R.id.dAll)
+        val customPrice = view.findViewById<EditText>(R.id.dCustomPrice)
+        val customReceive = view.findViewById<TextView>(R.id.dCustomReceive)
+        val resetPrice = view.findViewById<Button>(R.id.dResetPrice)
+
+        icon.load(item.iconUrl) { crossfade(true) }
+        name.text = item.name
+        game.text = item.gameName + if (item.isFoil) "  ·  闪卡" else ""
+        fun baseInfo(): String = buildString {
+            if (item.lowestCents >= 0) {
+                append("最低 ¥%.2f · 中位 ¥%.2f".format(item.lowestCents / 100.0, item.medianCents / 100.0))
+                if (item.volume24h >= 0) append(" · 24h ${item.volume24h} 件")
+            }
+        }
+        info.text = baseInfo() + "\n走势加载中…"
+
+        val currentMode = modeFor(item)
+        fun refreshCustomReceive() {
+            customReceive.text = when {
+                item.customBuyerCents != null ->
+                    "自定义实收 ¥%.2f".format(effectiveReceiveCents(item, 0) / 100.0)
+                currentMode < 0 -> "当前自动策略：暂不出售"
+                item.lowestCents < 0 -> "尚未获取到自动定价"
+                else -> "自动定价实收 ¥%.2f".format(receiveCents(item, currentMode) / 100.0)
+            }
+        }
+        customPrice.setText(item.customBuyerCents?.let { "%.2f".format(Locale.US, it / 100.0) } ?: "")
+        refreshCustomReceive()
+        customPrice.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val yuan = s?.toString()?.toDoubleOrNull()
+                item.customBuyerCents = if (yuan != null && yuan > 0) {
+                    (yuan * 100).roundToLong().coerceAtLeast(3)
+                } else {
+                    null
+                }
+                refreshCustomReceive()
+                adapter.notifyDataSetChanged()
+                updateSelectionSummary()
+            }
+        })
+        resetPrice.setOnClickListener {
+            item.customBuyerCents = null
+            customPrice.setText("")
+            refreshCustomReceive()
+            adapter.notifyDataSetChanged()
+            updateSelectionSummary()
+        }
+
+        dialog.show()
+
+        var history: List<PricePoint> = emptyList()
+        fun applyRange(count: Int) {
+            val data = if (count <= 0 || history.size <= count) history else history.takeLast(count)
+            chart.setData(data)
+        }
+        fun styleRange(active: Button) {
+            listOf(week, month, all).forEach {
+                it.setBackgroundResource(if (it === active) R.drawable.bg_segment_active else android.R.color.transparent)
+                it.setTextColor(ContextCompat.getColor(this, if (it === active) R.color.blue else R.color.text_sub))
+            }
+        }
+        week.setOnClickListener { applyRange(24 * 7); styleRange(week) }
+        month.setOnClickListener { applyRange(24 * 30); styleRange(month) }
+        all.setOnClickListener { applyRange(0); styleRange(all) }
+        view.findViewById<Button>(R.id.dSellOne).setOnClickListener {
+            dialog.dismiss()
+            sellItems(listOf(item))
+        }
+
+        lifecycleScope.launch {
+            try {
+                history = withContext(Dispatchers.IO) { currentApi.fetchPriceHistory(item.hashName) }
+                info.text = baseInfo() + if (history.isEmpty()) "\n暂无走势数据" else "\n共 ${history.size} 个采样点"
+                applyRange(24 * 30)
+                styleRange(month)
+            } catch (e: Exception) {
+                info.text = baseInfo() + "\n走势加载失败：${e.message}"
+            }
+        }
+    }
+
+    // ---------- 批量上架 ----------
+
+    private fun sellItems(source: List<CardItem>) {
+        val currentApi = api ?: return
+        val targets = source.filter { it.amount > 0 }
+        if (targets.isEmpty()) {
+            toast("没有可上架的卡牌")
+            return
+        }
+        saveSecret()
+        val totalUnits = targets.sumOf { it.amount.coerceAtLeast(1) }
+        val dialog = BottomSheetDialog(this, R.style.DarkBottomSheet)
+        val view = layoutInflater.inflate(R.layout.sheet_sell_progress, null)
+        dialog.setContentView(view)
+        val title = view.findViewById<TextView>(R.id.progressTitle)
+        val counts = view.findViewById<TextView>(R.id.progressCounts)
+        val progress = view.findViewById<android.widget.ProgressBar>(R.id.progressBar)
+        val logView = view.findViewById<TextView>(R.id.progressLog)
+        progress.max = totalUnits
+        view.findViewById<Button>(R.id.progressClose).setOnClickListener { dialog.dismiss() }
+        dialog.show()
+
+        lifecycleScope.launch {
+            var doneUnits = 0
+            var ok = 0
+            var fail = 0
+            var skip = 0
+            fun appendLog(text: String) {
+                logView.append("$text\n")
+            }
+            for (item in targets) {
+                val mode = modeFor(item)
+                if (item.customBuyerCents == null && item.lowestCents < 0) {
+                    skip += item.amount.coerceAtLeast(1)
+                    withContext(Dispatchers.Main) { appendLog("跳过 ${item.name}：未获取到价格") }
+                    continue
+                }
+                if (item.customBuyerCents == null && mode < 0) {
+                    skip += item.amount.coerceAtLeast(1)
+                    withContext(Dispatchers.Main) { appendLog("跳过 ${item.name}：闪卡已设为暂不出售") }
+                    continue
+                }
+                val receive = if (item.customBuyerCents != null) {
+                    effectiveReceiveCents(item, 0)
+                } else {
+                    receiveCents(item, mode)
+                }
+                repeat(item.amount.coerceAtLeast(1)) { index ->
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            currentApi.sellItem(sessionId, item.assetId, receive)
+                        }
+                        if (result.optBoolean("success")) {
+                            ok++
+                            val tail = result.optString("message").takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+                            withContext(Dispatchers.Main) {
+                                appendLog("✓ ${item.name}${if (item.amount > 1) " (${index + 1}/${item.amount})" else ""} · 实收 ¥%.2f$tail".format(receive / 100.0))
+                            }
+                        } else {
+                            fail++
+                            withContext(Dispatchers.Main) {
+                                appendLog("✕ ${item.name} · ${result.optString("message", "上架失败")}")
+                            }
+                        }
+                    } catch (e: Exception) {
+                        fail++
+                        Diagnostics.logFailure("上架卡牌", e)
+                        withContext(Dispatchers.Main) { appendLog("✕ ${item.name} · ${e.message}") }
+                    }
+                    doneUnits++
+                    withContext(Dispatchers.Main) {
+                        progress.progress = doneUnits
+                        counts.text = "成功 $ok · 失败 $fail · 跳过 $skip · 进度 $doneUnits/$totalUnits"
+                    }
+                    delay(1800)
+                }
+            }
+            withContext(Dispatchers.Main) {
+                title.text = "上架完成"
+                counts.text = "成功 $ok · 失败 $fail · 跳过 $skip"
+                appendLog("—— 批量上架流程结束 ——")
+            }
+
+            if (autoConfirmSwitch.isChecked) {
+                val secret = identitySecretInput.text.toString().trim()
+                if (secret.isBlank()) {
+                    withContext(Dispatchers.Main) { appendLog("未填写令牌密钥，请打开 Steam App 手动确认挂单") }
+                } else {
+                    try {
+                        val confirmations = withContext(Dispatchers.IO) {
+                            ConfirmationUtil.fetchConfirmations(currentApi.client, cookies, steamId, secret)
+                        }
+                        if (confirmations.isEmpty()) {
+                            withContext(Dispatchers.Main) { appendLog("没有需要确认的挂单") }
+                        } else {
+                            val success = withContext(Dispatchers.IO) {
+                                ConfirmationUtil.multiConfirm(currentApi.client, cookies, steamId, secret, confirmations)
+                            }
+                            withContext(Dispatchers.Main) {
+                                appendLog(if (success) "已自动确认 ${confirmations.size} 条挂单" else "自动确认失败，请到 Steam App 手动确认")
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Diagnostics.logFailure("自动确认挂单", e)
+                        withContext(Dispatchers.Main) { appendLog("自动确认出错：${e.message}") }
+                    }
+                }
+            } else {
+                withContext(Dispatchers.Main) { appendLog("请打开 Steam App → 确认，完成挂单确认") }
+            }
+            if (ok > 0) refreshInventory(silent = true)
+        }
+    }
+
+    private fun showConfirmHelp() {
+        val sheet = BottomSheetDialog(this, R.style.DarkBottomSheet)
+        val view = layoutInflater.inflate(R.layout.sheet_confirm_help, null)
+        sheet.setContentView(view)
+        view.findViewById<View>(R.id.helpConfirmHelpClose).setOnClickListener { sheet.dismiss() }
+        sheet.show()
+    }
+
+    private fun saveSecret() {
+        prefs().edit()
+            .putString("identitySecret", identitySecretInput.text.toString().trim())
+            .putBoolean("autoConfirm", autoConfirmSwitch.isChecked)
+            .apply()
+        persistCurrentAccount()
+    }
+
+    // ---------- 导航 ----------
+
+    private fun showInventoryTab() {
+        inventoryPage.visibility = View.VISIBLE
+        profilePage.visibility = View.GONE
+        bottomSellBar.visibility = View.VISIBLE
+        styleNav(true)
+    }
+
+    private fun showProfileTab() {
+        inventoryPage.visibility = View.GONE
+        profilePage.visibility = View.VISIBLE
+        bottomSellBar.visibility = View.GONE
+        styleNav(false)
+    }
+
+    private fun styleNav(inventory: Boolean) {
+        val invColor = ContextCompat.getColor(this, if (inventory) R.color.accent else R.color.text_muted)
+        val profColor = ContextCompat.getColor(this, if (inventory) R.color.text_muted else R.color.accent)
+        val inv = navInventory as LinearLayout
+        val prof = navProfile as LinearLayout
+        (inv.getChildAt(0) as ImageView).setColorFilter(invColor)
+        (inv.getChildAt(1) as TextView).setTextColor(invColor)
+        (prof.getChildAt(0) as ImageView).setColorFilter(profColor)
+        (prof.getChildAt(1) as TextView).setTextColor(profColor)
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun toast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+}
