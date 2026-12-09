@@ -24,6 +24,21 @@ class ChangelogActivity : AppCompatActivity() {
 
         private val releases = listOf(
             Release(
+                version = "1.0.1",
+                date = "2026-12-09",
+                groups = listOf(
+                    Group("修复", listOf(
+                        "免手动确认改用 Steam 实际存在的批量确认接口，此前版本该功能无法生效",
+                        "自动确认只处理市场挂单确认，不再连带确认交易确认",
+                        "自动确认改用 Steam 服务器时间，避免本机时钟偏差导致确认被拒",
+                        "定价改用 Steam 真实手续费规则（平台费 5% + 发行商费 10%，各最低 1 分），避免实际挂出价高于目标价",
+                        "修复价格解析的浮点误差，¥0.29 等价格不再被少算 1 分",
+                        "修复诊断报告分享在 Android 7 及以上无法导出的问题",
+                        "上架接口遇到 Steam 限流时自动退避重试"
+                    ))
+                )
+            ),
+            Release(
                 version = "1.0.0",
                 date = "2026-12-09",
                 groups = listOf(

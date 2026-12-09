@@ -1130,14 +1130,31 @@ class MainActivity : AppCompatActivity() {
                     withContext(Dispatchers.Main) { appendLog("未填写令牌密钥，请打开 Steam App 手动确认挂单") }
                 } else {
                     try {
+                        // 确认密钥依赖 Steam 服务器时间，本机时钟偏差会导致确认被拒。
+                        val offset = withContext(Dispatchers.IO) {
+                            ConfirmationUtil.fetchServerTimeOffset(currentApi.client)
+                        }
+                        if (offset == null) {
+                            withContext(Dispatchers.Main) {
+                                appendLog("未能获取 Steam 服务器时间，将使用本机时间尝试确认")
+                            }
+                        }
+                        val effectiveOffset = offset ?: 0L
                         val confirmations = withContext(Dispatchers.IO) {
-                            ConfirmationUtil.fetchConfirmations(currentApi.client, cookies, steamId, secret)
+                            ConfirmationUtil.fetchConfirmations(
+                                currentApi.client, cookies, steamId, secret,
+                                timeOffsetSeconds = effectiveOffset,
+                                marketListingsOnly = true
+                            )
                         }
                         if (confirmations.isEmpty()) {
                             withContext(Dispatchers.Main) { appendLog("没有需要确认的挂单") }
                         } else {
                             val success = withContext(Dispatchers.IO) {
-                                ConfirmationUtil.multiConfirm(currentApi.client, cookies, steamId, secret, confirmations)
+                                ConfirmationUtil.multiConfirm(
+                                    currentApi.client, cookies, steamId, secret,
+                                    confirmations, timeOffsetSeconds = effectiveOffset
+                                )
                             }
                             withContext(Dispatchers.Main) {
                                 appendLog(if (success) "已自动确认 ${confirmations.size} 条挂单" else "自动确认失败，请到 Steam App 手动确认")

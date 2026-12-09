@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 诊断报告写在 cacheDir，只对外暴露这一个目录。 -->
+    <cache-path
+        name="diagnostics"
+        path="." />
+</paths>

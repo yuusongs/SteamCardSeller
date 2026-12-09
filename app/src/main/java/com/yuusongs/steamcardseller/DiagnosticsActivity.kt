@@ -63,10 +63,16 @@ class DiagnosticsActivity : AppCompatActivity() {
             toast("导出失败")
             return
         }
+        // Android 7+ 不允许跨应用传 file:// URI，必须转成 content:// 并临时授权。
+        val shareUri = androidx.core.content.FileProvider.getUriForFile(
+            this,
+            "${applicationContext.packageName}.diagnostics",
+            target
+        )
         val share = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, "Steam 卖卡助手 诊断报告")
-            putExtra(Intent.EXTRA_STREAM, android.net.Uri.fromFile(target))
+            putExtra(Intent.EXTRA_STREAM, shareUri)
             putExtra(Intent.EXTRA_TEXT, "诊断报告已做脱敏处理，不含账号凭据信息。")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
