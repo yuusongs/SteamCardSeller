@@ -24,6 +24,23 @@ class ChangelogActivity : AppCompatActivity() {
 
         private val releases = listOf(
             Release(
+                version = "1.0.2",
+                date = "2026-12-09",
+                groups = listOf(
+                    Group("修复", listOf(
+                        "修复昵称位置错误显示账户名的问题。此前在离线或抓取昵称失败时，会把登录用的账户名当作昵称显示，并保存到本地",
+                        "修复首次扫码登录后昵称未能写入内存的问题",
+                        "修复诊断报告在部分 Android 版本上无法导出的问题",
+                        "上架接口遇到 Steam 限流时自动退避重试"
+                    )),
+                    Group("隐私条款", listOf(
+                        "条款内容改用书面表述，明确数据收集范围、存储方式与使用边界",
+                        "新增「关于 → 隐私条款」独立页面，可随时查阅完整条款",
+                        "首启弹窗与条款页共用同一份内容，两处措辞保持一致"
+                    ))
+                )
+            ),
+            Release(
                 version = "1.0.1",
                 date = "2026-12-09",
                 groups = listOf(
