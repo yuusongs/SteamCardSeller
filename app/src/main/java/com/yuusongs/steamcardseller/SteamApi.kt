@@ -35,19 +35,61 @@ data class PriceInfo(val lowest: Long?, val median: Long?, val volume: Int)
 
 data class PricePoint(val date: String, val price: Double, val volume: Int)
 
+/** 买家最低支付价（分）：实收 1 分 + Steam 费 1 分 + 游戏费 1 分。 */
+const val MIN_BUYER_PRICE_CENTS = 3L
+
+/**
+ * Steam 社区市场手续费：5% 平台费 + 10% 发行商费。
+ *
+ * 关键点：两项费用各自向下取整，且各自最低 1 分，不能简单按 15% 一刀切。
+ * 算法与 Steam 官方前端一致（参考 aiosteampy 的 calc_market_listing_fee）。
+ */
+private fun steamFeeCents(receiveCents: Long): Long =
+    (receiveCents * 5 / 100).coerceAtLeast(1L) + (receiveCents * 10 / 100).coerceAtLeast(1L)
+
+/** 卖家实收 receiveCents 分时，买家实际需要支付的总价（分）。 */
+fun buyerPaysCents(receiveCents: Long): Long = receiveCents + steamFeeCents(receiveCents)
+
+/**
+ * 反解买家实付总价：返回满足「买家实付 ≤ 目标价」的最大卖家实收（分）。
+ *
+ * Steam 的 /market/sellitem/ 接口里 price 参数是**卖家实收**（不含手续费），
+ * 买家实际支付的是实收 + 手续费。这里二分出最大可行实收，
+ * 保证挂出去的实际价格不会高于目标价（不会因为取整反而亏钱）。
+ */
+fun receiveCentsForBuyerPrice(buyerCents: Long): Long {
+    if (buyerCents < MIN_BUYER_PRICE_CENTS) return 1L
+    var low = 1L
+    var high = buyerCents
+    var best = 1L
+    while (low <= high) {
+        val mid = (low + high) / 2
+        if (buyerPaysCents(mid) <= buyerCents) {
+            best = mid
+            low = mid + 1
+        } else {
+            high = mid - 1
+        }
+    }
+    return best
+}
+
 /**
  * 定价模式 → 买家支付价（分）。
  * mode: 0=抢最低(-0.01)  1=跟随最低  2=中位价
  */
 fun buyerPriceCents(item: CardItem, mode: Int): Long = when (mode) {
-    0 -> if (item.lowestCents > 3) item.lowestCents - 1 else item.lowestCents
+    0 -> if (item.lowestCents > MIN_BUYER_PRICE_CENTS) item.lowestCents - 1 else item.lowestCents
     1 -> item.lowestCents
     else -> if (item.medianCents > 0) item.medianCents else item.lowestCents
-}.coerceAtLeast(3) // 买家最低 0.03 元（0.01 到手 + 0.01 Steam 费 + 0.01 游戏费）
+}.coerceAtLeast(MIN_BUYER_PRICE_CENTS)
 
-/** 买家支付价 → 卖家实收价（分），按 Steam 5% + 游戏 10% 约 15% 抽成反推 */
+/**
+ * 卖家实收价（分），即 sellitem 的 price 参数。
+ * 注意：不是买家付的价格，两者相差 Steam 的 15% 手续费。
+ */
 fun receiveCents(item: CardItem, mode: Int): Long =
-    (buyerPriceCents(item, mode) / 1.15).toLong().coerceAtLeast(1)
+    receiveCentsForBuyerPrice(buyerPriceCents(item, mode))
 
 /** 单卡自定义价优先，否则使用自动定价策略 */
 fun effectiveBuyerCents(item: CardItem, mode: Int): Long =
@@ -55,7 +97,7 @@ fun effectiveBuyerCents(item: CardItem, mode: Int): Long =
 
 /** 单卡自定义价对应的卖家实收价（分） */
 fun effectiveReceiveCents(item: CardItem, mode: Int): Long =
-    (effectiveBuyerCents(item, mode) / 1.15).toLong().coerceAtLeast(1)
+    receiveCentsForBuyerPrice(effectiveBuyerCents(item, mode))
 
 class SteamApi(private val cookies: String) {
 
@@ -318,11 +360,31 @@ class SteamApi(private val cookies: String) {
         return out
     }
 
-    private fun parsePrice(s: String): Long? =
-        Regex("""(\d+(?:\.\d+)?)""").find(s)?.groupValues?.get(1)
-            ?.toDoubleOrNull()?.let { (it * 100).toLong() }
+    /**
+     * 解析 Steam 返回的价格字符串为「分」。
+     *
+     * 直接用浮点乘 100 再转 Long 会因二进制浮点误差截断，
+     * 例如 ¥0.29 会算成 28 分、¥1.13 会算成 112 分。
+     * 这里改用 BigDecimal 并以 HALF_UP 取整，保证 ¥0.29 → 29 分。
+     */
+    private fun parsePrice(s: String): Long? {
+        val raw = Regex("""(\d+(?:\.\d+)?)""").find(s)?.groupValues?.getOrNull(1) ?: return null
+        return try {
+            java.math.BigDecimal(raw)
+                .movePointRight(2)
+                .setScale(0, java.math.RoundingMode.HALF_UP)
+                .toLong()
+        } catch (_: NumberFormatException) {
+            null
+        }
+    }
 
-    /** 上架单张物品，priceCents 为卖家实收价（分） */
+    /**
+     * 上架单张物品，priceCents 为卖家实收价（分）。
+     *
+     * 注意 Steam 的 price 参数是**卖家实收**，不含手续费；
+     * 买家实际支付 = 实收 + 5% 平台费 + 10% 发行商费（各最低 1 分）。
+     */
     fun sellItem(sessionId: String, assetId: String, priceCents: Long): JSONObject {
         val body = FormBody.Builder()
             .add("sessionid", sessionId)
@@ -332,15 +394,38 @@ class SteamApi(private val cookies: String) {
             .add("amount", "1")
             .add("price", priceCents.toString())
             .build()
-        val res = postRaw(
-            "https://steamcommunity.com/market/sellitem/",
-            body,
-            "https://steamcommunity.com/market/"
-        )
-        val t = res.body.trim()
-        if (!t.startsWith("{")) {
-            return JSONObject().put("success", false).put("message", "HTTP ${res.code}，请稍后重试")
+
+        // Steam 对上架接口也会限流，遇到 429 退避后重试，避免整批挂单中途失败。
+        var res: HttpRes? = null
+        for (attempt in 1..3) {
+            val r = postRaw(
+                "https://steamcommunity.com/market/sellitem/",
+                body,
+                "https://steamcommunity.com/market/"
+            )
+            if (r.code == 429) {
+                Thread.sleep((attempt * 3) * 1000L)
+                continue
+            }
+            res = r
+            break
         }
-        return JSONObject(t)
+        val finalRes = res ?: return JSONObject()
+            .put("success", false)
+            .put("message", "Steam 限流（HTTP 429），请稍后重试")
+
+        val t = finalRes.body.trim()
+        if (!t.startsWith("{")) {
+            return JSONObject()
+                .put("success", false)
+                .put("message", "HTTP ${finalRes.code}，请稍后重试")
+        }
+        return try {
+            JSONObject(t)
+        } catch (_: Exception) {
+            JSONObject()
+                .put("success", false)
+                .put("message", "Steam 返回了无法解析的响应")
+        }
     }
 }
