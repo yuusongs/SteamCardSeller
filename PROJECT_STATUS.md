@@ -4,11 +4,11 @@
 
 ## 当前版本
 
-- 版本：v1.0.1（versionCode 2），正式签名发布
+- 版本：v1.0.2（versionCode 3），正式签名发布
 - 包名：`com.yuusongs.steamcardseller`（**已从 `com.example.steamcardseller` 改名**）
 - GitHub：https://github.com/yuusongs/SteamCardSeller
-- Release：https://github.com/yuusongs/SteamCardSeller/releases/tag/v1.0.1
-- 上一版：v1.0.0（versionCode 1），同一签名密钥，可覆盖升级
+- Release：https://github.com/yuusongs/SteamCardSeller/releases/tag/v1.0.2
+- 历史版本：v1.0.1、v1.0.0，同一签名密钥，可覆盖升级
 
 ## 本地路径
 
@@ -16,18 +16,25 @@
 - 本地构建镜像：`/storage/emulated/0/Download/SteamCardSeller/`
 - 发布密钥：`/storage/emulated/0/Download/SteamCardSeller/keystore/steamcardseller-release.jks`
 - 密钥密码：`/storage/emulated/0/Download/SteamCardSeller/keystore/password.txt`
-- 发布 APK：`/workspace/SteamCardSeller-v1.0.1-release.apk`
-- 手机下载目录副本：`/storage/emulated/0/Download/SteamCardSeller-v1.0.1-release.apk`
+- 发布 APK：`/workspace/SteamCardSeller-v1.0.2-release.apk`
+- 手机下载目录副本：`/storage/emulated/0/Download/SteamCardSeller-v1.0.2-release.apk`
 - 定价校验脚本：`tools/verify_pricing.py`（改定价逻辑后必须跑一遍）
+- 昵称回归脚本：`tools/verify_nickname.py`（改昵称相关逻辑后必须跑一遍）
 
 ## Git 状态
 
-- 远端 main 历史：`94c00b9`（v1.0.0）→ `6afc80b`（交接文档）→ `9929366`（v1.0.1 修复）
-- 本地分支：`main` 与 `fresh-main` 均指向 `9929366`，与 origin/main 同步；`backup-before-reset` 保留旧 v3.2.0 指针
-- **v1.0.1 已通过 PR #1 合并（squash），不再有 v1.0.0 时代的单提交历史**
-- 旧的 v3.1.1 / v3.2.0 Release 已删除
+- 远端 main 历史：`94c00b9`(v1.0.0) → `6afc80b`(交接文档) → `9929366`(v1.0.1) → `7a74470`(文档) → `a9045c6`(昵称修复) → `4a43931`/`9fb2d47`/`2ef736a`(隐私文案三轮) → `04c2e55`(v1.0.2)
+- 本地分支 `main` 与 `fresh-main` 均指向 origin/main；`backup-before-reset` 保留旧 v3.2.0 指针。**提交前先 `git branch --show-current`**
+- v1.0.1 曾通过 PR #1 合并（squash），之后均为直接推 main
 
-## v1.0.1 修复内容（2026-12-09 代码审计发现）
+## v1.0.1 与 v1.0.2 修复内容（2026-12-09 代码审计发现）
+
+**v1.0.2**
+
+6. **昵称位显示成账户名**：Steam 的账户名（登录标识）与社区昵称（persona name）是两个概念，原实现三处回退链把账户名当昵称用。已移除全部账户名兜底；新增 `AccountStore.purgeAccountNameAsNickname()` 启动时清理存量脏数据，已装用户升级后自动恢复。同时修掉首次扫码登录时 `currentAccount` 为 null 导致昵称只落盘不入内存的问题。
+7. **隐私条款重写**：改用书面体，主语统一为「该应用」，承诺前置并主动交代凭据必经 Steam 服务器；新增独立条款页（`PrivacyActivity`），条款正文抽到 `@string/privacy_body` 与首启弹窗共用。
+
+**v1.0.1**
 
 1. **自动确认此前必然失败**：原实现请求 `/mobileconf/multiconfirm`，该端点不存在（实测 HTTP 404）。已改为 POST `/mobileconf/multiajaxop`，并对齐官方客户端的 tag=accept / op=allow / m=react 取值与官方 User-Agent。同时只处理 type=3 的市场挂单确认（原实现会把交易确认一起批掉），并改用 Steam 服务器时间计算确认密钥。
 2. **定价手续费算错**：原先按 1.15 一刀切反推实收，但 Steam 手续费是 5% + 10% **各自向下取整且各自最低 1 分**。导致「抢最低」在低价档实际挂出价等于当前最低价（抢不到），「最低价」模式有 5 个价格档实际挂出价高于目标价。已改为二分反解最大可行实收。
