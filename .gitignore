@@ -1,18 +1,21 @@
-*.iml
+# Gradle / Android
 .gradle/
-local.properties
-.idea/
-.DS_Store
 build/
-captures/
-.externalNativeBuild/
-.cxx/
-*.apk
-*.aab
-*.keystore
+local.properties
+*.iml
+.idea/
+
+# 签名密钥，绝不入库
 *.jks
-*.p12
-*.pfx
-keystore.properties
+*.keystore
 keystore/
-signing.properties
+password.txt
+
+# Steam 官方前端源文件：仅本地留存作定价逻辑的参照依据，不随仓库分发。
+# 来源是 Valve 公开 CDN 与 SteamDatabase/SteamTracking 镜像，
+# 用途仅为核对公开 API 的计费规则，不属于本项目自有代码。
+# 若需要重新获取，见 tools/steam-reference/README.md
+tools/steam-reference/economy_common.js
+tools/steam-reference/marketselldialog.js
+tools/steam-reference/market.js
+tools/steam-reference/market_ui_english.json
