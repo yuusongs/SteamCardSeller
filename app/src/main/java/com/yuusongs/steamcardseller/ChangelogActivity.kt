@@ -24,6 +24,25 @@ class ChangelogActivity : AppCompatActivity() {
 
         private val releases = listOf(
             Release(
+                version = "1.0.3",
+                date = "2026-12-09",
+                groups = listOf(
+                    Group("修复", listOf(
+                        "修复挂出价与 Steam 确认页显示不一致的问题。此前按 15% 一刀切估算手续费，实际 Steam 的手续费有最低金额限制，导致应用显示的挂出价和 Steam 上的实际价格对不上",
+                        "挂出价改按 Steam 实际的手续费规则计算，手续费下限与费率会随你的钱包和游戏实际情况自动获取",
+                        "价格低于 Steam 最低挂单价时自动抬到允许的最低价，不再被 Steam 拒绝",
+                        "列表与详情页改为同时显示「买家付多少」和「实收多少」，口径与 Steam 挂单页一致"
+                    )),
+                    Group("调整", listOf(
+                        "诊断记录改为默认开启，登录前不会记录任何内容",
+                        "诊断记录会先按当前账号的真实凭据逐字脱敏，再写入本机",
+                        "更新日志改为独立页面，样式与其他页面统一",
+                        "移除「关于」页里的功能介绍与检查更新入口",
+                        "隐私条款中醒目说明诊断记录的用途与脱敏方式"
+                    ))
+                )
+            ),
+            Release(
                 version = "1.0.2",
                 date = "2026-12-09",
                 groups = listOf(

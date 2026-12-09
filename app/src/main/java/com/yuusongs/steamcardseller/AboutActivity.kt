@@ -5,44 +5,32 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import android.widget.TextView
-import android.widget.ViewFlipper
 import androidx.appcompat.app.AppCompatActivity
 
-/** 关于页：项目介绍、检查更新、更新日志、诊断报告与开源许可。 */
+/**
+ * 关于页：开源许可、诊断报告、隐私条款与开源仓库。
+ *
+ * 这里不再放功能介绍——会下载这个应用的人已经知道它是干什么的。
+ * 「检查更新」也移除了：GitHub 未认证接口每个 IP 每小时只有 60 次请求，
+ * 国内共享出口 IP 很容易触发限流，用户点一下就弹一次报错，反而更烦。
+ */
 class AboutActivity : AppCompatActivity() {
 
-    private lateinit var pages: ViewFlipper
-    private lateinit var title: TextView
     private lateinit var licensesBody: View
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_about)
 
-        pages = findViewById(R.id.aboutPages)
-        title = findViewById(R.id.aboutTitle)
         licensesBody = findViewById(R.id.aboutLicensesBody)
 
-        ChangelogActivity.render(findViewById(R.id.changelogContent))
-
-        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (pages.displayedChild == 1) showAbout() else finish()
-            }
-        })
-
-        findViewById<View>(R.id.aboutBack).setOnClickListener {
-            if (pages.displayedChild == 1) showAbout() else finish()
-        }
+        findViewById<View>(R.id.aboutBack).setOnClickListener { finish() }
         findViewById<TextView>(R.id.aboutVersion).text = "Version ${BuildConfig.VERSION_NAME}"
-        findViewById<View>(R.id.aboutCheckUpdate).setOnClickListener {
-            UpdateChecker.check(this)
-        }
+
+        // 更新日志改为独立页面，风格与隐私条款页一致。
         findViewById<View>(R.id.aboutChangelog).setOnClickListener {
-            pages.displayedChild = 1
-            title.text = "更新日志"
+            startActivity(Intent(this, ChangelogActivity::class.java))
         }
-        findViewById<View>(R.id.changelogBack).setOnClickListener { showAbout() }
         findViewById<View>(R.id.aboutDiagnostics).setOnClickListener {
             startActivity(Intent(this, DiagnosticsActivity::class.java))
         }
@@ -61,10 +49,5 @@ class AboutActivity : AppCompatActivity() {
                 )
             )
         }
-    }
-
-    private fun showAbout() {
-        pages.displayedChild = 0
-        title.text = "关于"
     }
 }

@@ -26,7 +26,7 @@ class DiagnosticsActivity : AppCompatActivity() {
         switch.isChecked = Diagnostics.isEnabled()
         switch.setOnCheckedChangeListener { _, checked ->
             Diagnostics.setEnabled(this, checked)
-            toast(if (checked) "已开启，重启应用后生效" else "已关闭")
+            toast(if (checked) "已开启诊断记录" else "已关闭诊断记录，已保存的内容一并清除")
             refresh()
         }
 
@@ -45,7 +45,7 @@ class DiagnosticsActivity : AppCompatActivity() {
         val files = Diagnostics.listFiles(this)
         val size = Diagnostics.totalSize(this)
         status.text = if (files.isEmpty()) {
-            "暂无可导出的记录。开启诊断日志并复现问题后，这里会出现可导出的内容。"
+            "暂无可导出的记录。诊断记录默认开启，出现异常时会自动记下；这里会显示已缓存的份数。"
         } else {
             "已缓存最近 24 小时的日志，共 ${files.size} 份 · ${size / 1024} KB。" +
                 "点击生成报告并分享，遇到问题时把它发给开发者，能更快定位原因。"

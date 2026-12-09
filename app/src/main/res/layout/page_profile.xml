@@ -226,7 +226,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="遇到问题时可导出脱敏日志反馈给开发者"
+                        android:text="诊断记录默认开启，遇到问题可直接导出脱敏日志"
                         android:textColor="@color/text_muted"
                         android:textSize="10sp" />
                 </LinearLayout>

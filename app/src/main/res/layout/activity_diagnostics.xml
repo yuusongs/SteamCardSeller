@@ -89,7 +89,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:lineSpacingExtra="3dp"
-                    android:text="把运行中出现的异常写进应用私有存储。只有靠它才能事后定位问题。开启后需要重新启动应用才会生效。"
+                    android:text="默认开启。运行时出现的异常会写进应用私有存储——用户往往在问题消失后才想反馈，那时已经无法复现，有记录才能定位。关掉后已保存的记录会一并清除。"
                     android:textColor="@color/text_sub"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -157,7 +157,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:lineSpacingExtra="4dp"
-                    android:text="· 日志保存在应用私有目录，不会出现在你的文件管理器里，卸载应用即清除。&#10;· 只保留最近 24 小时的内容，过期自动清理。&#10;· 不含 SteamID、账号名、Cookie、令牌密钥与卡牌名称，敏感字段统一替换为 ***。&#10;· 应用不会自动上传任何内容，只有你主动导出并分享后才会离开本机。&#10;· 遇到问题时导出这份日志发给开发者，能大幅缩短排查时间。"
+                    android:text="· 默认开启，仅在用户同意隐私条款后才开始记录。&#10;· 日志保存在应用私有目录，不会出现在你的文件管理器里，卸载应用即清除。&#10;· 只保留最近 24 小时的内容，过期自动清理。&#10;· 不含 SteamID、账号名、Cookie、令牌密钥与卡牌名称；凭据类字段在写入前会按当前账号的真实值逐字替换为 ***，邮箱等标识同样会被替换。&#10;· 应用不会自动上传任何内容，只有你主动导出并分享后才会离开本机。&#10;· 遇到问题时导出这份日志发给开发者，能大幅缩短排查时间。"
                     android:textColor="@color/text_sub"
                     android:textSize="11sp" />
             </LinearLayout>

@@ -63,6 +63,34 @@
                     android:textColor="@color/text_sub"
                     android:textSize="13sp" />
 
+                <!-- 与首启弹窗一致：诊断记录默认开启，必须醒目告知 -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:background="@drawable/bg_notice_highlight"
+                    android:orientation="vertical"
+                    android:padding="14dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:lineSpacingExtra="3dp"
+                        android:text="· 诊断记录默认开启"
+                        android:textColor="@color/gold"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:lineSpacingExtra="4dp"
+                        android:text="为了在您反馈问题时能定位原因，应用会在本机保存运行记录。其中不含 SteamID、账号名、Cookie、令牌密钥与卡牌名称，凭据类字段写入前会替换为 ***，邮箱等标识同样会被替换。记录只存在应用私有目录，保留 24 小时，不会自动上传。只有您主动导出并分享，记录才会离开本机。可在「关于 → 诊断报告」中随时关闭，关闭后已保存的记录一并清除。"
+                        android:textColor="@color/text"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"

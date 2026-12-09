@@ -35,61 +35,35 @@ data class PriceInfo(val lowest: Long?, val median: Long?, val volume: Int)
 
 data class PricePoint(val date: String, val price: Double, val volume: Int)
 
-/** 买家最低支付价（分）：实收 1 分 + Steam 费 1 分 + 游戏费 1 分。 */
-const val MIN_BUYER_PRICE_CENTS = 3L
-
 /**
- * Steam 社区市场手续费：5% 平台费 + 10% 发行商费。
+ * Steam 社区市场的价格与手续费规则已迁到 SteamPricing.kt，
+ * 那里逐字对齐了 Steam 官方前端 economy_common.js 的实现。
  *
- * 关键点：两项费用各自向下取整，且各自最低 1 分，不能简单按 15% 一刀切。
- * 算法与 Steam 官方前端一致（参考 aiosteampy 的 calc_market_listing_fee）。
+ * 注意：手续费下限不是 1 分，而是钱包的 wallet_market_minimum（人民币为 7 分）。
  */
-private fun steamFeeCents(receiveCents: Long): Long =
-    (receiveCents * 5 / 100).coerceAtLeast(1L) + (receiveCents * 10 / 100).coerceAtLeast(1L)
-
-/** 卖家实收 receiveCents 分时，买家实际需要支付的总价（分）。 */
-fun buyerPaysCents(receiveCents: Long): Long = receiveCents + steamFeeCents(receiveCents)
-
-/**
- * 反解买家实付总价：返回满足「买家实付 ≤ 目标价」的最大卖家实收（分）。
- *
- * Steam 的 /market/sellitem/ 接口里 price 参数是**卖家实收**（不含手续费），
- * 买家实际支付的是实收 + 手续费。这里二分出最大可行实收，
- * 保证挂出去的实际价格不会高于目标价（不会因为取整反而亏钱）。
- */
-fun receiveCentsForBuyerPrice(buyerCents: Long): Long {
-    if (buyerCents < MIN_BUYER_PRICE_CENTS) return 1L
-    var low = 1L
-    var high = buyerCents
-    var best = 1L
-    while (low <= high) {
-        val mid = (low + high) / 2
-        if (buyerPaysCents(mid) <= buyerCents) {
-            best = mid
-            low = mid + 1
-        } else {
-            high = mid - 1
-        }
-    }
-    return best
-}
 
 /**
  * 定价模式 → 买家支付价（分）。
  * mode: 0=抢最低(-0.01)  1=跟随最低  2=中位价
+ *
+ * 目标价会先被抬到 Steam 的最低总价，避免低于下限时挂单被服务端拒绝。
  */
-fun buyerPriceCents(item: CardItem, mode: Int): Long = when (mode) {
-    0 -> if (item.lowestCents > MIN_BUYER_PRICE_CENTS) item.lowestCents - 1 else item.lowestCents
-    1 -> item.lowestCents
-    else -> if (item.medianCents > 0) item.medianCents else item.lowestCents
-}.coerceAtLeast(MIN_BUYER_PRICE_CENTS)
+fun buyerPriceCents(item: CardItem, mode: Int): Long {
+    val minPrice = minBuyerPriceCents()
+    val raw = when (mode) {
+        0 -> if (item.lowestCents > minPrice) item.lowestCents - 1 else item.lowestCents
+        1 -> item.lowestCents
+        else -> if (item.medianCents > 0) item.medianCents else item.lowestCents
+    }
+    return raw.coerceAtLeast(minPrice.toLong())
+}
 
 /**
  * 卖家实收价（分），即 sellitem 的 price 参数。
- * 注意：不是买家付的价格，两者相差 Steam 的 15% 手续费。
+ * 注意：不是买家付的价格，两者相差 Steam 的 5% + 10% 手续费。
  */
 fun receiveCents(item: CardItem, mode: Int): Long =
-    receiveCentsForBuyerPrice(buyerPriceCents(item, mode))
+    receiveCentsForBuyerPrice(buyerPriceCents(item, mode).toInt()).toLong()
 
 /** 单卡自定义价优先，否则使用自动定价策略 */
 fun effectiveBuyerCents(item: CardItem, mode: Int): Long =
@@ -97,7 +71,7 @@ fun effectiveBuyerCents(item: CardItem, mode: Int): Long =
 
 /** 单卡自定义价对应的卖家实收价（分） */
 fun effectiveReceiveCents(item: CardItem, mode: Int): Long =
-    receiveCentsForBuyerPrice(effectiveBuyerCents(item, mode))
+    receiveCentsForBuyerPrice(effectiveBuyerCents(item, mode).toInt()).toLong()
 
 class SteamApi(private val cookies: String) {
 
@@ -315,6 +289,44 @@ class SteamApi(private val cookies: String) {
             ) return true
         }
         return false
+    }
+
+    /**
+     * 拉取 Steam 钱包与费率参数，用于按当前账户的真实规则计算价格。
+     *
+     * 两处来源：
+     * - QueryUserBillingInfo：钱包下限与变动单位，需要登录；
+     * - ajaxfeestructure：该应用的实际费率（发行商可自定义费率与封顶），公开可取。
+     *
+     * 任一失败都不致命：拉不到就用人民币默认值继续。
+     */
+    fun fetchPricingConfig(appId: Int = 753) {
+        var wallet = WalletInfo.CNY
+        try {
+            val res = getRaw(
+                "https://steamcommunity.com/market/actions?q=QueryUserBillingInfo&qp=[]",
+                referer = "https://steamcommunity.com/market/",
+                withCookie = true
+            )
+            if (res.code == 200) {
+                wallet = PricingConfigParser.parseBillingInfo(res.body) ?: wallet
+            }
+        } catch (_: Exception) {
+            // 拉不到就用默认值
+        }
+        try {
+            val res = getRaw(
+                "https://steamcommunity.com/market/ajaxfeestructure/?appid=$appId",
+                referer = "https://steamcommunity.com/market/",
+                withCookie = false
+            )
+            if (res.code == 200) {
+                wallet = PricingConfigParser.parseFeeStructure(res.body, wallet)
+            }
+        } catch (_: Exception) {
+            // 同上
+        }
+        Pricing.update(wallet)
     }
 
     /** 查当前最低挂单价、中位价与 24h 销量（currency=23 人民币） */

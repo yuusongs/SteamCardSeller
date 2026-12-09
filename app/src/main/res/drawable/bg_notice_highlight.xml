@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 隐私声明里的醒目提示块：需要用户在同意前就看清的关键信息 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/gold_soft" />
+    <stroke
+        android:width="1dp"
+        android:color="#55F0BE59" />
+    <corners android:radius="12dp" />
+</shape>

@@ -159,6 +159,8 @@ class MainActivity : AppCompatActivity() {
         cardList.adapter = adapter
 
         PrivacyNotice.show(this) {
+            // 用户同意隐私条款后才开始记录诊断日志
+            Diagnostics.onPrivacyAccepted(this)
             restoreSession()
         }
     }
@@ -248,6 +250,8 @@ class MainActivity : AppCompatActivity() {
             account
         }
         api = SteamApi(cookies)
+        // 登记本账号的真实敏感值，写日志前会逐字替换成 ***
+        registerSensitiveValues()
 
         prefs().edit()
             .putString("cookies", cookies)
@@ -272,6 +276,38 @@ class MainActivity : AppCompatActivity() {
         loadingAccount = false
         loadProfile()
         refreshInventory(silent = true)
+        // 手续费下限与费率随钱包和发行商而变，拉到真实值后界面价格才与
+        // Steam 确认页对得上。拉失败会退回人民币默认值。
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { api?.fetchPricingConfig() }
+        }
+    }
+
+    /**
+     * 把当前账号的真实敏感值登记到脱敏器。
+     *
+     * 诊断日志写入前会拿这些值做逐字替换，确保凭据即使出现在
+     * Steam 返回的错误文本里也不会落盘。
+     */
+    private fun registerSensitiveValues() {
+        val values = mutableListOf<String>()
+        if (cookies.isNotBlank()) {
+            values.add(cookies)
+            // Cookie 是以 "; " 分隔的键值对，逐条拆开登记
+            cookies.split(';').forEach { part ->
+                val v = part.trim()
+                if (v.isNotEmpty()) values.add(v)
+                val eq = v.indexOf('=')
+                if (eq > 0) values.add(v.substring(eq + 1).trim())
+            }
+        }
+        if (sessionId.isNotBlank()) values.add(sessionId)
+        if (refreshToken.isNotBlank()) values.add(refreshToken)
+        if (steamId.isNotBlank()) values.add(steamId)
+        if (accountName.isNotBlank()) values.add(accountName)
+        val secret = identitySecretInput.text.toString().trim()
+        if (secret.isNotBlank()) values.add(secret)
+        Redactor.registerSecrets(values)
     }
 
     private fun persistCurrentAccount() {
@@ -316,6 +352,7 @@ class MainActivity : AppCompatActivity() {
         refreshToken = ""
         accountName = ""
         currentAccount = null
+        Redactor.clearSecrets()
         prefs().edit()
             .remove("cookies")
             .remove("steamId")
@@ -1015,11 +1052,22 @@ class MainActivity : AppCompatActivity() {
         val currentMode = modeFor(item)
         fun refreshCustomReceive() {
             customReceive.text = when {
-                item.customBuyerCents != null ->
-                    "自定义实收 ¥%.2f".format(effectiveReceiveCents(item, 0) / 100.0)
+                item.customBuyerCents != null -> {
+                    val receive = effectiveReceiveCents(item, 0)
+                    "买家付 ¥%.2f   →   实收 ¥%.2f".format(
+                        buyerPaysCents(receive.toInt()) / 100.0,
+                        receive / 100.0
+                    )
+                }
                 currentMode < 0 -> "当前自动策略：暂不出售"
                 item.lowestCents < 0 -> "尚未获取到自动定价"
-                else -> "自动定价实收 ¥%.2f".format(receiveCents(item, currentMode) / 100.0)
+                else -> {
+                    val receive = receiveCents(item, currentMode)
+                    "买家付 ¥%.2f   →   实收 ¥%.2f".format(
+                        buyerPaysCents(receive.toInt()) / 100.0,
+                        receive / 100.0
+                    )
+                }
             }
         }
         customPrice.setText(item.customBuyerCents?.let { "%.2f".format(Locale.US, it / 100.0) } ?: "")
@@ -1030,7 +1078,8 @@ class MainActivity : AppCompatActivity() {
             override fun afterTextChanged(s: Editable?) {
                 val yuan = s?.toString()?.toDoubleOrNull()
                 item.customBuyerCents = if (yuan != null && yuan > 0) {
-                    (yuan * 100).roundToLong().coerceAtLeast(3)
+                    // 下限用 Steam 的最低总价，否则挂单会被服务端拒绝。
+                    (yuan * 100).roundToLong().coerceAtLeast(minBuyerPriceCents().toLong())
                 } else {
                     null
                 }
@@ -1136,7 +1185,7 @@ class MainActivity : AppCompatActivity() {
                             ok++
                             val tail = result.optString("message").takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
                             withContext(Dispatchers.Main) {
-                                appendLog("✓ ${item.name}${if (item.amount > 1) " (${index + 1}/${item.amount})" else ""} · 实收 ¥%.2f$tail".format(receive / 100.0))
+                                appendLog("✓ ${item.name}${if (item.amount > 1) " (${index + 1}/${item.amount})" else ""} · 买家付 ¥%.2f$tail".format(buyerPaysCents(receive.toInt()) / 100.0))
                             }
                         } else {
                             fail++

@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Collections
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -13,10 +14,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 本地诊断记录。
  *
  * 设计要点：
- * - 默认关闭，只有用户在「诊断报告」页主动开启后才记录；
+ * - 默认开启：用户往往在出问题后才发现「要开日志才能复现」，
+ *   而等他们找到开关时场景又已经过去了。默认开着，出问题时能直接拿到记录；
  * - 只写入应用私有目录（context.filesDir），卸载即清除，不占用公共存储；
- * - 仅记录运行状态类信息，不含 SteamID、账号名、Cookie、令牌密钥与卡牌名；
- * - 写入前统一做脱敏，兜底过滤常见凭据格式；
+ * - 写入前统一做脱敏：先把当前账号的真实凭据值精确替换掉，
+ *   再用正则兜底过滤常见凭据与标识格式；
  * - 日志保留 24 小时，过期自动清理；
  * - 不联网，不上传任何内容，导出完全由用户主动触发。
  */
@@ -32,14 +34,35 @@ object Diagnostics {
         Thread(runnable, "diagnostics-writer").apply { isDaemon = true }
     }
     private val enabled = AtomicBoolean(false)
+
+    /**
+     * 用户是否已同意隐私条款。
+     *
+     * 同意之前不记录任何内容——哪怕日志默认开启，也要在用户知情的范围内运行。
+     */
+    private val consented = AtomicBoolean(false)
+
     private var appContext: Context? = null
     private var previousHandler: Thread.UncaughtExceptionHandler? = null
 
     fun init(context: Context) {
         appContext = context.applicationContext
-        enabled.set(PreferenceState.isEnabled(context))
         installCrashHandler()
-        if (enabled.get()) cleanupExpired()
+    }
+
+    /**
+     * 用户同意隐私条款后调用，此时才真正开始记录。
+     *
+     * 开关状态从持久化设置读取：用户若显式关过，就尊重他的选择；
+     * 从未碰过开关的，按默认开启处理。
+     */
+    fun onPrivacyAccepted(context: Context) {
+        consented.set(true)
+        enabled.set(PreferenceState.isEnabled(context))
+        if (enabled.get()) {
+            cleanupExpired()
+            log("诊断记录已开启")
+        }
     }
 
     fun isEnabled(): Boolean = enabled.get()
@@ -50,11 +73,14 @@ object Diagnostics {
         if (value) {
             cleanupExpired()
             log("诊断记录已开启")
+        } else {
+            // 关闭时清掉已写入的内容，避免用户以为关了还留着旧日志。
+            clear(context)
         }
     }
 
     fun log(message: String) {
-        if (!enabled.get()) return
+        if (!enabled.get() || !consented.get()) return
         val ctx = appContext ?: return
         executor.execute {
             try {
@@ -121,7 +147,7 @@ object Diagnostics {
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             try {
                 val ctx = appContext
-                if (ctx != null && enabled.get()) {
+                if (ctx != null && enabled.get() && consented.get()) {
                     val dir = logDir(ctx)
                     dir.mkdirs()
                     val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
@@ -155,8 +181,36 @@ object Diagnostics {
         SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())
 }
 
-/** 写入前的脱敏处理，兜底过滤常见凭据与标识格式。 */
+/**
+ * 写入前的脱敏处理。
+ *
+ * 两层：
+ * 1. 精确替换——把当前账号真实用到的凭据值（Cookie、sessionid、refresh token、
+ *    令牌密钥、账号名、SteamID）逐字替换成 ***。这一层最可靠，
+ *    因为它针对的是这个应用里实际存在的那些值，而不是猜格式；
+ * 2. 正则兜底——过滤掉没登记过的、但长得像凭据或邮箱的内容。
+ */
 object Redactor {
+
+    /**
+     * 已登记的敏感值。
+     *
+     * 只放当前账号的值，切换账号时清空重填，避免内存里堆积历史凭据。
+     */
+    private val secrets: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+
+    /** 登记当前账号的真实敏感值，写入日志前会被逐字替换。 */
+    fun registerSecrets(values: List<String>) {
+        synchronized(secrets) {
+            secrets.clear()
+            values.filter { it.isNotBlank() && it.length >= 4 }
+                .forEach { secrets.add(it) }
+        }
+    }
+
+    fun clearSecrets() {
+        synchronized(secrets) { secrets.clear() }
+    }
 
     private val rules: List<Pair<Regex, (MatchResult) -> String>> = listOf(
         Regex("(?i)(steamLoginSecure|sessionid|refresh_token|identity_secret|access_token|cookie|authorization)\\s*[=:]\\s*[^\\s,;&\"']+") to { m ->
@@ -164,12 +218,19 @@ object Redactor {
         },
         Regex("(?<!\\d)7656119\\d{10}(?!\\d)") to { "***" },
         Regex("(?i)bearer\\s+[A-Za-z0-9._-]{16,}") to { "Bearer ***" },
+        // 邮箱：Steam 的错误文本偶尔会带上账号邮箱
+        Regex("(?i)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}") to { "***" },
         Regex("(?<![0-9a-fA-F])[0-9a-fA-F]{40,}(?![0-9a-fA-F])") to { "***" },
         Regex("(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])") to { "***" }
     )
 
     fun scrub(text: String): String {
         var result = text
+        // 先按登记的敏感值逐字替换（长的优先，避免短值先命中导致漏替换）
+        val sorted = synchronized(secrets) { secrets.sortedByDescending { it.length } }
+        for (secret in sorted) {
+            if (secret.isNotEmpty()) result = result.replace(secret, "***")
+        }
         rules.forEach { (rule, transform) ->
             result = rule.replace(result) { match -> transform(match) }
         }
@@ -181,11 +242,24 @@ object Redactor {
 private object PreferenceState {
     private const val FILE = "diagnostics_state"
     private const val KEY = "enabled"
+    private const val KEY_USER_SET = "user_set"
 
-    fun isEnabled(context: Context): Boolean =
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(KEY, false)
+    /**
+     * 默认开启。
+     *
+     * 只有用户自己动过开关（user_set=true）才尊重他的选择，
+     * 否则按默认开启处理——包括从旧版本升级上来的用户。
+     */
+    fun isEnabled(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(KEY_USER_SET, false)) return true
+        return prefs.getBoolean(KEY, true)
+    }
 
     fun setEnabled(context: Context, value: Boolean) {
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY, value).apply()
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY, value)
+            .putBoolean(KEY_USER_SET, true)
+            .apply()
     }
 }

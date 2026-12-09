@@ -69,9 +69,12 @@ class CardAdapter(
                 holder.receive.setTextColor(0xFF7ED957.toInt())
                 val count = if (item.amount > 1) "  ×${item.amount}" else ""
                 val prefix = if (item.customBuyerCents != null) "自定义 · " else ""
-                holder.receive.text = "${prefix}挂出 ¥%.2f   →   实收 ¥%.2f%s".format(
-                    effectiveBuyerCents(item, mode) / 100.0,
-                    effectiveReceiveCents(item, mode) / 100.0,
+                // 口径与 Steam 一致：买家支付多少（Steam 挂单页显示的那个数），
+                // 以及扣掉手续费后卖家实收多少。
+                val receive = effectiveReceiveCents(item, mode)
+                holder.receive.text = "${prefix}买家付 ¥%.2f   →   实收 ¥%.2f%s".format(
+                    buyerPaysCents(receive.toInt()) / 100.0,
+                    receive / 100.0,
                     count
                 )
             }
