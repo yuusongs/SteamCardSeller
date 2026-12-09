@@ -110,7 +110,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:lineSpacingExtra="4dp"
-                android:text="不要为了拿密钥去重新绑定 Steam 令牌。重新绑定可能触发 15 天交易暂挂，反而更麻烦。&#10;填进去的密钥会用 Android Keystore 中的 AES-256-GCM 加密后保存在本机，不会上传到任何地方。"
+                android:text="不要为了拿密钥去重新绑定 Steam 令牌。重新绑定可能触发 15 天交易暂挂，反而更麻烦。&#10;填进去的密钥会用 Android Keystore 中的 AES-256-GCM 加密后保存在本机，不会交给 Steam 以外的任何人。"
                 android:textColor="@color/text_sub"
                 android:textSize="13sp" />
         </LinearLayout>
