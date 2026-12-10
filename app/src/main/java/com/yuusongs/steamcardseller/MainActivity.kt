@@ -194,7 +194,6 @@ class MainActivity : AppCompatActivity() {
             modeProvider = { modeFor(it) },
             onRetryPrice = { retryCardPrice(it) }
         )
-        swipeRefresh = findViewById(R.id.swipeRefresh)
         cardList.layoutManager = LinearLayoutManager(this)
         cardList.adapter = adapter
 
@@ -462,6 +461,9 @@ class MainActivity : AppCompatActivity() {
         filterFoil = findViewById(R.id.filterFoil)
         selectAllBtn = findViewById(R.id.selectAllBtn)
         statsView = findViewById(R.id.statsView)
+        // setupListeners 里会配置下拉刷新的配色，因此必须在这里一并绑定，
+        // 不能在 setupListeners 之后才赋值，否则启动即抛 UninitializedPropertyAccessException。
+        swipeRefresh = findViewById(R.id.swipeRefresh)
         cardList = findViewById(R.id.cardList)
         bottomSellBar = findViewById(R.id.bottomSellBar)
         selectionSummary = findViewById(R.id.selectionSummary)
@@ -655,8 +657,8 @@ class MainActivity : AppCompatActivity() {
         // 真正可用的昵称由 loadProfile() 抓取后填入，这里先留空占位。
         nicknameText.text = currentAccount?.nickname?.takeIf { it.isNotBlank() } ?: "Steam 玩家"
         profileNickname.text = currentAccount?.nickname?.takeIf { it.isNotBlank() } ?: "Steam 玩家"
-        steamIdText.text = "SteamID $steamId"
-        profileSteamId.text = "SteamID $steamId"
+        setSteamIdLabel()
+        setSteamIdLabel()
         showInventoryTab()
     }
 
@@ -921,8 +923,8 @@ class MainActivity : AppCompatActivity() {
                 ?: "Steam 玩家"
             nicknameText.text = displayName
             profileNickname.text = displayName
-            steamIdText.text = "SteamID $steamId"
-            profileSteamId.text = "SteamID $steamId"
+            setSteamIdLabel()
+            setSteamIdLabel()
             val finalAvatarUrl = profile.avatarUrl.ifBlank { cachedAvatarUrl }
             // 只有真正取到了新昵称才覆盖缓存，避免用占位名称抹掉已有资料。
             if (fetchedNickname != null) {
@@ -1141,6 +1143,13 @@ class MainActivity : AppCompatActivity() {
             adapter.notifyDataSetChanged()
             updateSelectionSummary()
         }
+    }
+
+    private fun setSteamIdLabel() {
+        // SteamID 是账号的唯一标识，能直接对应到具体账号，
+        // 界面上不再展示，避免在他人面前被看到或随截图外泄。
+        steamIdText.visibility = View.GONE
+        profileSteamId.visibility = View.GONE
     }
 
     private fun applyFilter() {

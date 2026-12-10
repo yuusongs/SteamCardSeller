@@ -24,6 +24,18 @@ class ChangelogActivity : AppCompatActivity() {
 
         private val releases = listOf(
             Release(
+                version = "1.0.5",
+                date = "2026-12-10",
+                groups = listOf(
+                    Group("改进", listOf(
+                        "不再显示 SteamID。它是账号的唯一标识，在他人面前或截图分享时会暴露身份"
+                    )),
+                    Group("修复", listOf(
+                        "修复打开应用即闪退的问题"
+                    ))
+                )
+            ),
+            Release(
                 version = "1.0.4",
                 date = "2026-12-10",
                 groups = listOf(
