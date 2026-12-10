@@ -87,6 +87,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var filterFoil: TextView
     private lateinit var selectAllBtn: TextView
     private lateinit var statsView: TextView
+    private lateinit var statsHelp: TextView
     private lateinit var cardList: RecyclerView
     private lateinit var bottomSellBar: View
     private lateinit var selectionSummary: TextView
@@ -461,6 +462,7 @@ class MainActivity : AppCompatActivity() {
         filterFoil = findViewById(R.id.filterFoil)
         selectAllBtn = findViewById(R.id.selectAllBtn)
         statsView = findViewById(R.id.statsView)
+        statsHelp = findViewById(R.id.statsHelp)
         // setupListeners 里会配置下拉刷新的配色，因此必须在这里一并绑定，
         // 不能在 setupListeners 之后才赋值，否则启动即抛 UninitializedPropertyAccessException。
         swipeRefresh = findViewById(R.id.swipeRefresh)
@@ -522,6 +524,8 @@ class MainActivity : AppCompatActivity() {
         swipeRefresh.setDistanceToTriggerSync(160)
         swipeRefresh.setOnRefreshListener { refreshInventory() }
         filterAll.setOnClickListener { setFilter(0) }
+        // 统计口径说明：条目数与实物张数可能不同，用户看到两个数字容易以为出错
+        statsHelp.setOnClickListener { showStatsHelp() }
         filterNormal.setOnClickListener { setFilter(1) }
         filterFoil.setOnClickListener { setFilter(2) }
         selectAllBtn.setOnClickListener { toggleSelectAll() }
@@ -1038,7 +1042,9 @@ class MainActivity : AppCompatActivity() {
                 allItems.addAll(cards)
                 applyFilter()
                 val foilCount = cards.count { it.isFoil }
-                statsView.text = "共 ${cards.size} 张 · 普通 ${cards.size - foilCount} 张 · 闪卡 $foilCount 张"
+                val totalUnits0 = cards.sumOf { it.amount.coerceAtLeast(1) }
+                val foilUnits0 = cards.filter { it.isFoil }.sumOf { it.amount.coerceAtLeast(1) }
+                statsView.text = "共 $totalUnits0 张 · 普通 ${totalUnits0 - foilUnits0} 张 · 闪卡 $foilUnits0 张"
 
                 val unique = cards.map { it.hashName }.distinct()
                 val priceMap = HashMap<String, PriceInfo?>()
@@ -1057,7 +1063,7 @@ class MainActivity : AppCompatActivity() {
                                 // 这里是按卡牌种类查价，同名卡只查一次；
                                 // 与下方「已选 n 张」的实体张数不是同一个口径，
                                 // 因此标清「种」，避免看成对不上的数字。
-                                statsView.text = "正在查询价格 ${index + 1}/${unique.size} 种…"
+                                statsView.text = "正在查询价格 ${index + 1}/${unique.size}…"
                             }
                         }
                     }
@@ -1091,7 +1097,13 @@ class MainActivity : AppCompatActivity() {
                     if (requestId == inventoryRequestId && requestSteamId == steamId) {
                         adapter.notifyDataSetChanged()
                         updateSelectionSummary()
-                        statsView.text = "共 ${cards.size} 张 · 普通 ${cards.size - foilCount} 张 · 闪卡 $foilCount 张"
+                        // 统计按实物张数（同名卡叠放的 amount 累加），
+                // 与下方「已选 n 张」口径一致，不再出现两个对不上的数字。
+                val totalUnits = cards.sumOf { it.amount.coerceAtLeast(1) }
+                val foilUnits = cards.filter { it.isFoil }.sumOf { it.amount.coerceAtLeast(1) }
+                statsView.text = "共 $totalUnits 张 · 普通 ${totalUnits - foilUnits} 张 · 闪卡 $foilUnits 张"
+                // 条目数少于张数说明存在同名卡叠放，显示问号供用户查看原因
+                statsHelp.visibility = if (cards.size < totalUnits) View.VISIBLE else View.GONE
                     }
                 }
             } catch (e: Exception) {
@@ -1206,6 +1218,30 @@ class MainActivity : AppCompatActivity() {
         adapter.items.forEach { it.selected = target }
         adapter.notifyDataSetChanged()
         updateSelectionSummary()
+    }
+
+    /**
+     * 解释「共 N 张」与列表条目数为何可能不同。
+     *
+     * 库存接口按「条目」返回，同一个条目里可能叠着多张同名卡（amount > 1）。
+     * 因此列表条目数会少于实物张数，这不是数据错误。
+     */
+    private fun showStatsHelp() {
+        val selected = allItems.filter { it.selected }
+        val entries = allItems.size
+        val units = allItems.sumOf { it.amount.coerceAtLeast(1) }
+        val msg = "库存里同一个卡牌可能一次叠着多张，列表把它们合并成一行显示。\n\n" +
+            "所以条目数和实物张数会不一样：\n" +
+            "· 当前共 $entries 个条目\n" +
+            "· 展开后是 $units 张卡\n" +
+            "· 已选 ${selected.size} 个条目，" +
+            "共 ${selected.sumOf { it.amount.coerceAtLeast(1) }} 张\n\n" +
+            "上架时按实际张数逐张挂出，不影响结果。"
+        AlertDialog.Builder(this)
+            .setTitle("为什么数字对不上")
+            .setMessage(msg)
+            .setPositiveButton("知道了", null)
+            .show()
     }
 
     private fun updateSelectionSummary() {
@@ -1448,9 +1484,9 @@ class MainActivity : AppCompatActivity() {
                         counts.text = "成功 $ok · 失败 $fail · 跳过 $skip · 进度 $doneUnits/$totalUnits"
                     }
                     // 正常节奏 4 秒一张，降低触发限流的概率；
-                    // 已限流时每张只发一次，等待就没必要拉长，缩短到 1.5 秒，
-                    // 让用户尽快看完结果而不是逐张空等。
-                    delay(if (rateLimited) 1500L else 4000L)
+                    // 已限流时每张只发一次、结果必然失败，间隔缩到 1 秒，
+                    // 让用户尽快看完结果而不是逐张干等。
+                    delay(if (rateLimited) 1000L else 4000L)
                 }
             }
             withContext(Dispatchers.Main) {

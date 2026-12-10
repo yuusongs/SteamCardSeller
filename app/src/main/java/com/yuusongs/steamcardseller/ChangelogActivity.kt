@@ -24,6 +24,17 @@ class ChangelogActivity : AppCompatActivity() {
 
         private val releases = listOf(
             Release(
+                version = "1.0.6-beta 2",
+                date = "2026-12-10",
+                groups = listOf(
+                    Group("调整", listOf(
+                        "库存统计改为按实物张数计算，与「已选」数字口径一致，不再出现对不上的两个数字",
+                        "新增数量说明：列表条目数与实物张数不同时，点统计行右侧的问号可查看原因",
+                        "首张上架失败的等待时间缩短一半，限流后每张卡的间隔缩到 1 秒"
+                    ))
+                )
+            ),
+            Release(
                 version = "1.0.6-beta 1",
                 date = "2026-12-10",
                 groups = listOf(

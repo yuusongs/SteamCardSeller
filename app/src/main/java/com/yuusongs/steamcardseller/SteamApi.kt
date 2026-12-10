@@ -507,7 +507,11 @@ class SteamApi(private val cookies: String) {
         var res: HttpRes? = null
         var rateAttempts = 0
         var rateWaited = 0L
-        val delays = longArrayOf(3, 6)
+        // 退避只做最短等待：实测账号一旦被限流，多等几秒也几乎不可能恢复，
+        // 长时间 sleep 只是让用户干等。这里统一 2/3 秒，
+        // 并忽略服务端 Retry-After 给的较长建议值（那通常是分钟级，
+        // 照做会把单张卡拖住十几秒甚至更久）。
+        val delays = longArrayOf(2, 3)
         for (attempt in 1..maxAttempts.coerceIn(1, 2)) {
             val r = postRaw(
                 "https://steamcommunity.com/market/sellitem/",
@@ -516,10 +520,7 @@ class SteamApi(private val cookies: String) {
             )
             if (r.code == 429) {
                 rateAttempts++
-                // 服务端给了 Retry-After 就听它的，但同样压在上限内，
-                // 避免个别响应把单张卡卡住数分钟。
-                val wait = (r.retryAfterSec ?: delays[(attempt - 1).coerceAtMost(delays.size - 1)])
-                    .coerceIn(2L, 10L)
+                val wait = delays[(attempt - 1).coerceAtMost(delays.size - 1)]
                 rateWaited += wait
                 Thread.sleep(wait * 1000L)
                 continue
