@@ -24,7 +24,7 @@ class ChangelogActivity : AppCompatActivity() {
 
         private val releases = listOf(
             Release(
-                version = "1.0.6-beta1",
+                version = "1.0.6-beta 1",
                 date = "2026-12-10",
                 groups = listOf(
                     Group("调整", listOf(
