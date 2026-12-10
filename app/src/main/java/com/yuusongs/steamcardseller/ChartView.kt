@@ -13,7 +13,18 @@ import android.view.View
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Steam 风格价格走势图：价格线 + 渐变填充 + 成交量柱 + 触摸十字准星 */
+/**
+ * Steam 风格价格走势图。
+ *
+ * 配色与结构依照 Steam 官方市场页（Recharts 实现）：
+ * - 价格折线 `--color-green-7`，线宽 1.5；
+ * - 折线下方渐变填充 green-7，由 50% 透明度渐至 0；
+ * - 成交量柱 `--color-blue-9`，同样带渐变；
+ * - 左轴价格用绿、右轴数量用蓝，与折线柱体呼应；
+ * - 跟随手指的竖向参考线为白色 30% 透明度，官方即 `#FFFFFF` fillOpacity .3。
+ *
+ * 悬停气泡的文案按 Steam 的顺序：时间 / 售价 / 已售件数。
+ */
 class ChartView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
@@ -22,20 +33,27 @@ class ChartView @JvmOverloads constructor(
     private var points: List<PricePoint> = emptyList()
     private var selectedIndex = -1
 
+    /** 时间格式化：周/月精确到小时，年/总览到日期。由外部按档位注入。 */
+    private var dateFormatter: (String) -> String = { parseSteamDate(it).dateOnly }
+
+    private val priceColor = 0xFF4A7D12.toInt()
+    private val priceColorBright = 0xFF82B461.toInt()
+    private val volumeColor = 0xFF3D7EBF.toInt()
+    private val volumeColorBright = 0xFF6FA8DC.toInt()
+
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF7ED957.toInt()
+        color = priceColorBright
         style = Paint.Style.STROKE
-        strokeWidth = 2.5f.dp
+        strokeWidth = 1.5f.dp
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
     }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x3329A8F2
         style = Paint.Style.FILL
     }
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x22262A35
+        color = 0x1FFFFFFF
         style = Paint.Style.STROKE
         strokeWidth = 1f
     }
@@ -43,23 +61,32 @@ class ChartView @JvmOverloads constructor(
         color = 0xFF8B92A3.toInt()
         textSize = 9f.sp
     }
+    private val axisPricePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = priceColorBright
+        textSize = 9f.sp
+        textAlign = Paint.Align.LEFT
+    }
+    private val axisVolumePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = volumeColorBright
+        textSize = 9f.sp
+        textAlign = Paint.Align.RIGHT
+    }
     private val crossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x99FFFFFF.toInt()
+        color = 0x4DFFFFFF
         style = Paint.Style.STROKE
         strokeWidth = 1f.dp
     }
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF7ED957.toInt()
+        color = priceColorBright
         style = Paint.Style.FILL
     }
     private val bubblePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFF262A35.toInt()
         style = Paint.Style.FILL
     }
-    private val bubbleTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val bubbleLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFF5F7FA.toInt()
-        textSize = 9f.sp
-        textAlign = Paint.Align.CENTER
+        textSize = 10f.sp
     }
 
     private val Float.dp: Float get() = this * resources.displayMetrics.density
@@ -71,11 +98,17 @@ class ChartView @JvmOverloads constructor(
         invalidate()
     }
 
+    /** 切换时间档位时同步改变悬停时间格式。 */
+    fun setDateFormatter(f: (String) -> String) {
+        dateFormatter = f
+        invalidate()
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (points.size < 2) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                val padL = 42f.dp
+                val padL = 46f.dp
                 val usable = (width - padL - 10f.dp).coerceAtLeast(1f)
                 val x = ((event.x - padL) / usable).coerceIn(0f, 1f)
                 selectedIndex = (x * (points.size - 1)).roundToInt().coerceIn(0, points.lastIndex)
@@ -97,11 +130,12 @@ class ChartView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (points.size < 2) {
-            canvas.drawText("暂无走势数据", 16f.dp, height / 2f, textPaint)
+            // 空数据不在这里写字：加载失败还是真的没有成交，
+            // 由详情页统一判断并显示，避免两句话同时出现在同一块区域。
             return
         }
 
-        val padL = 42f.dp
+        val padL = 46f.dp
         val padR = 10f.dp
         val padT = 18f.dp
         val padB = 26f.dp
@@ -124,7 +158,11 @@ class ChartView @JvmOverloads constructor(
             canvas.drawLine(padL, y, width - padR, y, gridPaint)
         }
 
-        // 成交量柱
+        // 成交量柱：Steam 用 blue-9 竖向渐变，从实色过渡到半透明
+        barPaint.shader = LinearGradient(
+            0f, padT, 0f, padT + h,
+            volumeColorBright, 0x333D7EBF, Shader.TileMode.CLAMP
+        )
         val barW = w / points.size
         points.forEachIndexed { i, p ->
             val bh = (p.volume.toFloat() / maxV) * h * 0.55f
@@ -135,7 +173,7 @@ class ChartView @JvmOverloads constructor(
         fun xOf(index: Int) = padL + index * (w / (points.size - 1))
         fun yOf(price: Double) = padT + h - ((price - minP) / (maxP - minP)).toFloat() * h
 
-        // 价格线 + 填充
+        // 价格线 + 渐变填充（green-7，50% → 0）
         val line = Path()
         val fill = Path()
         points.forEachIndexed { i, p ->
@@ -154,16 +192,23 @@ class ChartView @JvmOverloads constructor(
         fill.close()
         fillPaint.shader = LinearGradient(
             0f, padT, 0f, padT + h,
-            0x557ED957, 0x007ED957, Shader.TileMode.CLAMP
+            0x80_82B461.toInt(), 0x00_82B461.toInt(), Shader.TileMode.CLAMP
         )
         canvas.drawPath(fill, fillPaint)
         canvas.drawPath(line, linePaint)
 
-        canvas.drawText("¥%.2f".format(maxP), 2f.dp, padT + 3f.sp, textPaint)
-        canvas.drawText("¥%.2f".format(minP), 2f.dp, padT + h + 3f.sp, textPaint)
-        canvas.drawText(points.first().date, padL, height - 4f.dp, textPaint)
-        val end = points.last().date
-        canvas.drawText(end, width - padR - textPaint.measureText(end), height - 4f.dp, textPaint)
+        // 左右轴：价格用绿字，数量用蓝字
+        canvas.drawText("¥%.2f".format(maxP), 2f.dp, padT + 3f.sp, axisPricePaint)
+        canvas.drawText("¥%.2f".format(minP), 2f.dp, padT + h + 3f.sp, axisPricePaint)
+        canvas.drawText("$maxV", width - 2f.dp, padT, axisVolumePaint)
+
+        // 首尾时间标注
+        val firstLabel = dateFormatter(points.first().date)
+        canvas.drawText(firstLabel, padL, height - 4f.dp, textPaint)
+        val endLabel = dateFormatter(points.last().date)
+        canvas.drawText(
+            endLabel, width - padR - textPaint.measureText(endLabel), height - 4f.dp, textPaint
+        )
 
         // 触摸准星与气泡
         if (selectedIndex in points.indices) {
@@ -172,16 +217,28 @@ class ChartView @JvmOverloads constructor(
             val y = yOf(p.price)
             canvas.drawLine(x, padT, x, padT + h, crossPaint)
             canvas.drawCircle(x, y, 3.5f.dp, dotPaint)
-            canvas.drawCircle(x, y, 1.5f.dp, bubbleTextPaint)
 
-            val label = "¥%.2f · %d件".format(p.price, p.volume)
-            val tw = bubbleTextPaint.measureText(label)
-            val bubbleW = tw + 12f.dp
-            val bubbleH = 20f.dp
+            // 气泡三行：时间 / 售价 / 已售件数，与 Steam 一致的顺序
+            val l1 = dateFormatter(p.date)
+            val l2 = "¥%.2f".format(p.price)
+            val l3 = "已售 %d 件".format(p.volume)
+            val tw = maxOf(
+                bubbleLinePaint.measureText(l1),
+                bubbleLinePaint.measureText(l2),
+                bubbleLinePaint.measureText(l3)
+            )
+            val bubbleW = tw + 20f.dp
+            val lineH = 13f.dp
+            val bubbleH = lineH * 3 + 12f.dp
             val bx = x.coerceIn(padL + bubbleW / 2f, width - padR - bubbleW / 2f) - bubbleW / 2f
-            val by = (y - bubbleH - 8f.dp).coerceAtLeast(0f)
-            canvas.drawRoundRect(RectF(bx, by, bx + bubbleW, by + bubbleH), 5f.dp, 5f.dp, bubblePaint)
-            canvas.drawText(label, bx + bubbleW / 2f, by + 13.5f.sp, bubbleTextPaint)
+            val by = (y - bubbleH - 10f.dp).coerceAtLeast(0f)
+            canvas.drawRoundRect(RectF(bx, by, bx + bubbleW, by + bubbleH), 6f.dp, 6f.dp, bubblePaint)
+            val cx = bx + bubbleW / 2f
+            bubbleLinePaint.textAlign = Paint.Align.CENTER
+            canvas.drawText(l1, cx, by + 14f.dp, bubbleLinePaint)
+            canvas.drawText(l2, cx, by + 14f.dp + lineH, bubbleLinePaint)
+            canvas.drawText(l3, cx, by + 14f.dp + lineH * 2, bubbleLinePaint)
+            bubbleLinePaint.textAlign = Paint.Align.LEFT
         }
     }
 }

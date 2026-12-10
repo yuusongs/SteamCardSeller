@@ -12,6 +12,11 @@ import java.io.File
 /** 诊断页：日志开关、导出入口与说明。 */
 class DiagnosticsActivity : AppCompatActivity() {
 
+    companion object {
+        /** 导出文件所在子文件夹：下载/SteamCardSeller诊断日志 */
+        const val SUB_FOLDER = "SteamCardSeller诊断日志"
+    }
+
     private lateinit var switch: SwitchCompat
     private lateinit var status: TextView
 
@@ -49,7 +54,7 @@ class DiagnosticsActivity : AppCompatActivity() {
             "暂无可导出的记录。诊断记录默认开启，出现异常时会自动记下；这里会显示已缓存的份数。"
         } else {
             "已缓存最近 24 小时的日志，共 ${files.size} 份 · ${size / 1024} KB。" +
-                "点击生成报告并分享，遇到问题时把它发给开发者，能更快定位原因。"
+                "点击生成报告并保存到文件，遇到问题时把它发给开发者，能更快定位原因。"
         }
     }
 
@@ -113,36 +118,56 @@ class DiagnosticsActivity : AppCompatActivity() {
     }
 
     private fun doExport(files: List<File>) {
-        val target = File(cacheDir, "SteamCardSeller-diagnostics.txt")
-        if (!Diagnostics.export(this, target)) {
-            toast("导出失败")
+        // 直接写入手机的「下载」目录，不再走私有目录 + 分享面板。
+        //
+        // 原先的做法对普通用户很不友好：文件落在 App 私有目录，
+        // 分享面板里多数应用读不到，只能用 MT 管理器这类工具「定位」，
+        // 还会因为私有目录受限被迫先挪到临时目录。
+        // targetSdk 34 属于分区存储，公共目录必须经 MediaStore 写入，
+        // 这样文件在文件管理器和「下载」里直接可见，任何应用都能打开。
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US)
+            .format(java.util.Date())
+        val name = "SteamCardSeller-诊断报告-$stamp.txt"
+
+        val uri = try {
+            challengeMediaStore(name)
+        } catch (_: Exception) {
+            null
+        }
+        if (uri == null) {
+            toast("导出失败，请检查存储空间")
             return
         }
-        // Android 7+ 不允许跨应用传 file:// URI，必须转成 content:// 并临时授权。
-        val shareUri = androidx.core.content.FileProvider.getUriForFile(
-            this,
-            "${applicationContext.packageName}.diagnostics",
-            target
-        )
-        val share = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "Steam 卖卡助手 诊断报告")
-            putExtra(Intent.EXTRA_STREAM, shareUri)
-            // 原先是「已做脱敏处理，不含账号凭据信息」，容易被理解成完全没有个人信息，
-            // 与报告实际包含设备环境信息不符，改为如实描述。
-            putExtra(
-                Intent.EXTRA_TEXT,
-                "诊断报告：账号凭据已脱敏，但包含设备型号与系统版本等环境信息。"
-            )
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        try {
-            startActivity(Intent.createChooser(share, "导出诊断报告"))
-        } catch (_: Exception) {
-            toast("未找到可分享的应用")
-        }
+        toast("已保存到：\n/storage/emulated/0/Download/" + SUB_FOLDER + "/\n" + name)
     }
 
+    private fun challengeMediaStore(name: String): android.net.Uri? {
+        val resolver = contentResolver
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+            put(
+                android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                android.os.Environment.DIRECTORY_DOWNLOADS + "/" + SUB_FOLDER
+            )
+        }
+        val collection = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val uri = resolver.insert(collection, values) ?: return null
+        val ok = resolver.openOutputStream(uri)?.use { out ->
+            val tmp = File(cacheDir, "export-tmp.txt")
+            if (!Diagnostics.export(this, tmp)) return@use false
+            tmp.inputStream().use { it.copyTo(out) }
+            tmp.delete()
+            true
+        } ?: false
+        if (!ok) {
+            resolver.delete(uri, null, null)
+            return null
+        }
+        return uri
+    }
+
+    /** dp 转像素：导出确认弹窗排版用到。 */
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun toast(message: String) {

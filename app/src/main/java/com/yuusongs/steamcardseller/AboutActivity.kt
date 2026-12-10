@@ -20,7 +20,10 @@ class AboutActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_about)
 
-        findViewById<View>(R.id.aboutBack).setOnClickListener { finish() }
+        findViewById<View>(R.id.aboutBack).setOnClickListener {
+            Diagnostics.log("点击 · 关于页返回")
+            finish()
+        }
         findViewById<TextView>(R.id.aboutVersion).text = "Version ${BuildConfig.VERSION_NAME}"
 
         // 更新日志改为独立页面，风格与隐私条款页一致。

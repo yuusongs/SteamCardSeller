@@ -27,10 +27,13 @@ android {
 
     defaultConfig {
         applicationId = "com.yuusongs.steamcardseller"
-        minSdk = 24
+        // 最低 Android 10：更低版本写公共下载目录需要存储权限，
+        // 会在首次导出时弹出授权窗口，与本应用「不申请存储权限」的设计冲突。
+        // 提高门槛后旧设备直接无法安装，也就不存在权限弹窗的问题。
+        minSdk = 29
         targetSdk = 34
-        versionCode = 8
-        versionName = "1.0.6-beta 2"
+        versionCode = 9
+        versionName = "1.0.6-beta 3"
     }
 
     signingConfigs {
@@ -56,6 +59,15 @@ android {
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("release")
+        }
+    }
+
+    // minSdk 提到 29 后，AGP 会把 dex 以「未压缩」方式打进 APK（安装时按需解压），
+    // 安装包因此从 6 MB 涨到 13 MB。这里强制沿用传统压缩方式，
+    // 换取更小的下载体积；安装耗时略有增加，但差别对用户几乎无感。
+    packaging {
+        dex {
+            useLegacyPackaging = true
         }
     }
 

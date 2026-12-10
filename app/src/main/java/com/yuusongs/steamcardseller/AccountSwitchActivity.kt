@@ -19,7 +19,10 @@ class AccountSwitchActivity : AppCompatActivity() {
         setContentView(R.layout.activity_account_switch)
         accountStore = AccountStore(this)
 
-        findViewById<View>(R.id.accountSwitchBack).setOnClickListener { finish() }
+        findViewById<View>(R.id.accountSwitchBack).setOnClickListener {
+            Diagnostics.log("切换账号页 · 点击返回")
+            finish()
+        }
         renderAccounts()
     }
 
@@ -59,6 +62,7 @@ class AccountSwitchActivity : AppCompatActivity() {
             ).apply { bottomMargin = dp(10) }
             setOnClickListener {
                 if (!isCurrent) {
+                    Diagnostics.log("切换账号页 · 选择账号")
                     setResult(RESULT_OK, Intent().putExtra(EXTRA_STEAM_ID, account.steamId))
                     finish()
                 }
@@ -133,8 +137,21 @@ class AccountSwitchActivity : AppCompatActivity() {
             dp(54)
         ).apply { topMargin = dp(4) }
         setOnClickListener {
-            setResult(RESULT_OK, Intent().putExtra(EXTRA_ADD_ACCOUNT, true))
-            finish()
+            // 直接拉起一个新的 MainActivity 实例进入添加流程。
+            //
+            // 不用 setResult 回调：setResult 必须配合 finish() 才触发，
+            // 而本页一旦关闭，用户从登录页返回时就回不到这里。
+            //
+            // 这里不加 REORDER_TO_FRONT：那会把已有的 MainActivity 重新排序到栈顶，
+            // 栈里就出现两份 MainActivity，用户按返回直接滑出应用。
+            // 新起一个实例反而干净：栈为 … → 切换账号页 → 新 MainActivity，
+            // 登录页取消时 finish 掉它，自然退回切换账号页。
+            Diagnostics.log("切换账号页 · 点击添加账号")
+            startActivity(
+                Intent(this@AccountSwitchActivity, MainActivity::class.java).apply {
+                    putExtra(EXTRA_START_ADD, true)
+                }
+            )
         }
         addView(
             TextView(this@AccountSwitchActivity).apply {
@@ -151,5 +168,8 @@ class AccountSwitchActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_STEAM_ID = "steamId"
         const val EXTRA_ADD_ACCOUNT = "addAccount"
+
+        /** 由切换账号页发起：进入添加账号流程。 */
+        const val EXTRA_START_ADD = "startAddAccount"
     }
 }

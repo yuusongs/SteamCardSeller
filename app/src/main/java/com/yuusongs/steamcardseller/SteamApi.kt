@@ -64,6 +64,55 @@ data class PriceInfo(val lowest: Long?, val median: Long?, val volume: Int)
 data class PricePoint(val date: String, val price: Double, val volume: Int)
 
 /**
+ * Steam 价格历史的时间格式解析。
+ *
+ * 接口返回形如 `12月 10 2026 17: +0`：月在前、随后是日、年、时刻，
+ * 与常见的中英文日期顺序都不同，直接展示会很别扭，因此统一解析成结构体。
+ */
+data class SteamDate(val year: Int, val month: Int, val day: Int, val hour: Int) {
+    /** 到日：2026/7/6 */
+    val dateOnly: String get() = "$year/$month/$day"
+    /** 到小时：2026/11/26 4时 */
+    val withHour: String get() = "$year/$month/$day ${hour}时"
+}
+
+fun parseSteamDate(raw: String): SteamDate {
+    // 例：`12月 10 2026 17: +0`，也兼容 `Jul 06 2026 01: +0` 这类英文月份
+    val cleaned = raw.trim()
+    val parts = cleaned.split(Regex("\\s+"))
+    var month = 1
+    var day = 1
+    var year = 1970
+    var hour = 0
+
+    if (parts.isEmpty()) return SteamDate(year, month, day, hour)
+
+    val first = parts[0]
+    if (first.contains("月")) {
+        month = first.substringBefore("月").toIntOrNull() ?: 1
+        day = parts.getOrNull(1)?.toIntOrNull() ?: 1
+        year = parts.getOrNull(2)?.toIntOrNull() ?: 1970
+    } else {
+        // 英文月份缩写
+        month = when (first.lowercase()) {
+            "jan" -> 1; "feb" -> 2; "mar" -> 3; "apr" -> 4
+            "may" -> 5; "jun" -> 6; "jul" -> 7; "aug" -> 8
+            "sep" -> 9; "oct" -> 10; "nov" -> 11; "dec" -> 12
+            else -> 1
+        }
+        day = parts.getOrNull(1)?.toIntOrNull() ?: 1
+        year = parts.getOrNull(2)?.toIntOrNull() ?: 1970
+    }
+
+    // 时刻片段形如 `17:` 或 `17: +0`
+    val hourPart = parts.getOrNull(3)?.substringBefore(":") ?: parts.lastOrNull()?.substringBefore(":")
+    hour = hourPart?.toIntOrNull() ?: 0
+
+    return SteamDate(year, month, day, hour)
+}
+
+
+/**
  * Steam 社区市场的价格与手续费规则已迁到 SteamPricing.kt，
  * 那里逐字对齐了 Steam 官方前端 economy_common.js 的实现。
  *
@@ -427,15 +476,80 @@ class SteamApi(private val cookies: String) {
     }
 
     /** 拉取价格走势历史（与 Steam 官方市场挂单页走势图同源） */
+    /**
+     * 查询价格走势历史。
+     *
+     * 失败原因通过 lastHistoryError 带出：这个接口的限流比 priceoverview 严格得多，
+     * 出口 IP 一旦被限就长期返回 429。此前四种失败一律返回空列表，
+     * 界面只能显示「暂无走势数据」，分不清是限流还是真的没人成交。
+     *
+     * 注意：这里不记录任何 IP 地址——判断是否被限流只需 HTTP 状态码，
+     * 而日志要能被用户放心导出，不该牵连网络出口信息。
+     */
+    var lastHistoryError: String = ""
+
+    /**
+     * 汇总 Cookie 中出现了哪些键名，以及关键登录项是否存在。
+     *
+     * 只输出键名清单与布尔标记，不含任何键值，因此可以安全写进诊断日志。
+     * pricehistory 现在对匿名请求一律返回 400，需要凭此判断是缺 sessionid
+     * 还是 Steam 端要求了别的登录凭据。
+     */
+    private fun describeCookieKeys(): String {
+        if (cookies.isBlank()) return "无 Cookie"
+        val keys = cookies.split(';')
+            .mapNotNull { part ->
+                val k = part.substringBefore('=', "").trim()
+                k.ifBlank { null }
+            }
+            .sorted()
+        val hasSecure = "steamLoginSecure" in keys
+        val hasSession = "sessionid" in keys
+        val hasCountry = "steamCountry" in keys
+        val names = keys.joinToString(",")
+        return "共 " + keys.size + " 项 [" + names + "] " +
+            "steamLoginSecure=" + hasSecure +
+            " sessionid=" + hasSession +
+            " steamCountry=" + hasCountry
+    }
+
     fun fetchPriceHistory(hashName: String): List<PricePoint> {
+        lastHistoryError = ""
         val url = "https://steamcommunity.com/market/pricehistory/" +
                 "?appid=753&market_hash_name=" + URLEncoder.encode(hashName, "UTF-8")
-        val res = getRaw(url, referer = "https://steamcommunity.com/market/", withCookie = true)
-        if (res.code != 200) return emptyList()
+        val res = try {
+            getRaw(url, referer = "https://steamcommunity.com/market/", withCookie = true)
+        } catch (e: Exception) {
+            lastHistoryError = "网络异常 ${e.javaClass.simpleName}"
+            return emptyList()
+        }
+        if (res.code == 429) {
+            lastHistoryError = "HTTP 429"
+            return emptyList()
+        }
+        if (res.code != 200) {
+            lastHistoryError = "HTTP ${res.code}"
+            // 走势接口在缺少登录态时会返回 400 且响应体为空数组。
+            // 这里只记录 Cookie 的键名与是否存在，绝不记录键值——
+            // 目的是判断是否缺 sessionid 之类的必需项，同时保证日志可安全外发。
+            Diagnostics.log("走势请求 Cookie 概况 · ${describeCookieKeys()}")
+            return emptyList()
+        }
         val t = res.body.trim()
-        if (!t.startsWith("{")) return emptyList()
-        val json = JSONObject(t)
-        if (!json.optBoolean("success")) return emptyList()
+        if (!t.startsWith("{")) {
+            lastHistoryError = "响应非 JSON"
+            return emptyList()
+        }
+        val json = try {
+            JSONObject(t)
+        } catch (e: Exception) {
+            lastHistoryError = "JSON 解析失败"
+            return emptyList()
+        }
+        if (!json.optBoolean("success")) {
+            lastHistoryError = "success=false"
+            return emptyList()
+        }
         val arr = json.optJSONArray("prices") ?: return emptyList()
         val out = ArrayList<PricePoint>(arr.length())
         for (i in 0 until arr.length()) {

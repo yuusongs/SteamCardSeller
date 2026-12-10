@@ -20,7 +20,10 @@ class PrivacyActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_privacy)
 
-        findViewById<View>(R.id.privacyBack).setOnClickListener { finish() }
+        findViewById<View>(R.id.privacyBack).setOnClickListener {
+            Diagnostics.log("点击 · 隐私条款返回")
+            finish()
+        }
         findViewById<TextView>(R.id.privacyRepoLink).setOnClickListener {
             try {
                 startActivity(

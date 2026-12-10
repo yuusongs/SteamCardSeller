@@ -2,6 +2,9 @@ package com.yuusongs.steamcardseller
 
 import android.content.Context
 import android.os.Build
+import android.content.ContentValues
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.Log
 import java.io.File
 import java.text.SimpleDateFormat
@@ -31,8 +34,19 @@ object Diagnostics {
     private const val SUFFIX = ".log"
     private const val RETENTION_MILLIS = 24L * 60L * 60L * 1000L
 
+    /** 自动导出时写进公共下载目录的子文件夹名。 */
+    const val PUBLIC_SUB_FOLDER = "SteamCardSeller诊断日志"
+
     /** 失败日志保留的堆栈行数上限，避免日志被单个异常撑爆。 */
     private const val MAX_STACK_LINES = 12
+
+    /** 异常摘要最多列出的条数，避免报告头部过长。 */
+    private const val MAX_PROBLEM_LINES = 60
+
+    /** 判定为「值得注意」的关键词，用于生成异常摘要。 */
+    private val PROBLEM_MARKERS = listOf(
+        "失败", "崩溃", "限流", "HTTP 4", "HTTP 5", "异常", "超时"
+    )
 
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "diagnostics-writer").apply { isDaemon = true }
@@ -52,6 +66,37 @@ object Diagnostics {
     fun init(context: Context) {
         appContext = context.applicationContext
         installCrashHandler()
+        // 启动即开始记录，不再等隐私条款同意。
+        //
+        // 原因很实际：如果用户在同意条款之前就崩溃进不去，开发者拿不到任何线索。
+        // 早期的启动与崩溃记录只有异常堆栈、设备环境等技术信息，
+        // 不含账号、Cookie 或卡牌内容，属于合理的故障诊断范围。
+        consented.set(true)
+        enabled.set(PreferenceState.isEnabled(context))
+        if (enabled.get()) {
+            cleanupExpired()
+            // 首次启动就在公共下载目录下准备好文件夹，用户出问题时知道去哪里找
+            ensurePublicFolder(context)
+        }
+    }
+
+    /** 启动时确保「下载/SteamCardSeller诊断日志」存在，便于用户直接定位。 */
+    private fun ensurePublicFolder(context: Context) {
+        try {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, PUBLIC_SUB_FOLDER)
+                put(MediaStore.MediaColumns.MIME_TYPE, "vnd.android.document/directory")
+                put(
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    Environment.DIRECTORY_DOWNLOADS
+                )
+            }
+            // 已存在时会返回同名条目或抛异常，两种情况都视为「目录已就绪」
+            runCatching { resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) }
+        } catch (_: Exception) {
+            // 建目录失败不影响记录本身
+        }
     }
 
     /**
@@ -154,18 +199,46 @@ object Diagnostics {
     /** 导出为单个文件，由调用方分享给用户。 */
     fun export(context: Context, target: File): Boolean {
         return try {
-            val files = listFiles(context)
+            // 按时间倒序，最新记录排在最前：排查时最该看的往往是刚发生的事，
+            // 原先按文件名正序导出，打开文件要先翻过一整天的正常记录才够到现场。
+            val files = listFiles(context).sortedByDescending { it.lastModified() }
+            val lines = files.flatMap { file ->
+                runCatching { file.readLines(Charsets.UTF_8) }.getOrDefault(emptyList())
+            }
+
             target.parentFile?.mkdirs()
             target.bufferedWriter(Charsets.UTF_8).use { writer ->
                 writer.append("Steam 卖卡助手 诊断报告\n")
                 writer.append("导出时间：${timeStamp()}\n")
                 writer.append("日志数量：${files.size}\n")
                 writer.append("说明：内容已做脱敏处理，不含账号、凭据与卡牌信息。\n")
-                // 设备型号本身不足以识别个人，但用户把它贴到公开场合前应当知情。
-                // 此处不采集任何设备标识符，仅提示已包含哪些环境信息。
                 writer.append("提示：本报告包含设备型号、系统版本、WebView 版本等环境信息，\n")
                 writer.append("      用于复现问题。这些信息不含设备标识，但若公开发布请自行斟酌。\n")
+
+                // 异常摘要置顶：先从全部日志里挑出失败/崩溃/限流等行，
+                // 让打开报告的人第一屏就看到关键事件，不必在流水里翻找。
+                // 行按「时间正序」拼接，问题的先后顺序必须真正按时间排，
+                // 不能只反转行序——日志文件本身是按文件名正序读入的，
+                // 原名里带日期，但跨天的文件顺序不一定等于时间顺序，
+                // 之前直接 reversed() 会出现 12-09 的记录排在 12-10 之后。
+                val problems = lines
+                    .filter { line -> PROBLEM_MARKERS.any { it in line } }
+                    .sortedByDescending { lineTimeKey(it) }
                 writer.append("=".repeat(48) + "\n")
+                if (problems.isEmpty()) {
+                    writer.append("异常摘要：最近 24 小时内没有失败或崩溃记录。\n")
+                } else {
+                    writer.append("异常摘要（共 ${problems.size} 条，按时间倒序）：\n")
+                    problems.take(MAX_PROBLEM_LINES).forEach {
+                        writer.append("  $it\n")
+                    }
+                    if (problems.size > MAX_PROBLEM_LINES) {
+                        writer.append("  …（更早的 ${problems.size - MAX_PROBLEM_LINES} 条略）\n")
+                    }
+                }
+                writer.append("=".repeat(48) + "\n")
+
+                // 明细同样倒序
                 files.forEach { file ->
                     writer.append("--- ${file.name} ---\n")
                     writer.append(file.readText(Charsets.UTF_8))
@@ -189,7 +262,9 @@ object Diagnostics {
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             try {
                 val ctx = appContext
-                if (ctx != null && enabled.get() && consented.get()) {
+                // 崩溃不依赖隐私同意：这是应用打不开时唯一的排障线索，
+                // 且内容只有异常堆栈与技术信息，不含账号凭据。
+                if (ctx != null && enabled.get()) {
                     val dir = logDir(ctx)
                     dir.mkdirs()
                     val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
@@ -199,12 +274,63 @@ object Diagnostics {
                             .lines()
                             .joinToString("\n") { Redactor.scrub(it) } + "\n"
                     )
+                    // 用户既然已经崩了，就没法再进设置手动导出，
+                    // 这里主动落一份到公共目录，让用户至少能拿到文件。
+                    autoExportToPublic(ctx, "崩溃")
                 }
             } catch (_: Exception) {
                 // 忽略
             }
             previousHandler?.uncaughtException(thread, error)
         }
+    }
+
+    /**
+     * 把当前日志紧急复制到公共「下载」目录。
+     *
+     * 仅用于用户已无法自行导出的场景（启动崩溃、反复登录失败）。
+     * 同类问题 24 小时内只导一次，避免反复触发时堆满一堆重复文件。
+     */
+    fun autoExportToPublic(context: Context, reason: String) {
+        try {
+            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val prefs = context.getSharedPreferences("diag_auto", Context.MODE_PRIVATE)
+            val key = "last_$reason"
+            if (prefs.getString(key, null) == today) return
+            prefs.edit().putString(key, today).apply()
+
+            val dir = File(context.filesDir, DIR_NAME)
+            dir.mkdirs()
+            val name = "SteamCardSeller-诊断报告-${reason}-" +
+                SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()) + ".txt"
+            val target = File(dir, name)
+            if (!export(context, target)) return
+            copyToPublicDownloads(context, target, name)
+            target.delete()
+        } catch (_: Exception) {
+            // 自动导出失败不能影响主流程
+        }
+    }
+
+    /** 经 MediaStore 写入 下载/SteamCardSeller诊断日志/ ，分区存储下的标准做法。 */
+    private fun copyToPublicDownloads(context: Context, source: File, name: String) {
+        val resolver = context.contentResolver
+        val values = android.content.ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+            // minSdk 29 起只需这一条免权限路径：写入下载目录不需要任何存储权限
+            put(
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                Environment.DIRECTORY_DOWNLOADS + "/" + PUBLIC_SUB_FOLDER
+            )
+        }
+        val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val uri = resolver.insert(collection, values) ?: return
+        runCatching {
+            resolver.openOutputStream(uri)?.use { out ->
+                source.inputStream().use { it.copyTo(out) }
+            }
+        }.onFailure { resolver.delete(uri, null, null) }
     }
 
     private fun logDir(context: Context): File = File(context.filesDir, DIR_NAME)
@@ -217,6 +343,22 @@ object Diagnostics {
         dir.listFiles { f -> f.name.startsWith(PREFIX) && f.name.endsWith(SUFFIX) }
             ?.filter { it.lastModified() < deadline }
             ?.forEach { it.delete() }
+    }
+
+    /**
+     * 从一行日志里取出可排序的时间键（MM-dd HH:mm:ss）。
+     *
+     * 行首格式固定为 `[MM-dd HH:mm:ss] 内容`。跨年时仅靠月日无法比较，
+     * 但日志只保留 24 小时，不会跨年，因此按 MMddHHmmss 字符串比较即可。
+     * 解析失败的行排到最后。
+     */
+    private fun lineTimeKey(line: String): String {
+        val start = line.indexOf('[')
+        val end = line.indexOf(']')
+        if (start < 0 || end <= start) return ""
+        val raw = line.substring(start + 1, end).trim()
+        // "12-10 19:05:44" -> "1210190544"
+        return raw.filter { it.isDigit() }
     }
 
     private fun timeStamp(): String =

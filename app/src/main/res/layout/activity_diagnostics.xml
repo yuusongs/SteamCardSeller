@@ -22,8 +22,7 @@
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="返回"
             android:padding="10dp"
-            android:rotation="180"
-            android:src="@drawable/ic_chevron" />
+            android:src="@drawable/ic_arrow_back" />
 
         <TextView
             android:layout_width="wrap_content"
@@ -157,7 +156,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:lineSpacingExtra="4dp"
-                    android:text="· 默认开启，仅在用户同意隐私条款后才开始记录。&#10;· 日志保存在应用私有目录，不会出现在你的文件管理器里，卸载应用即清除。&#10;· 只保留最近 24 小时的内容，过期自动清理。&#10;· 不含 SteamID、账号名、Cookie、令牌密钥与卡牌名称；凭据类字段在写入前会按当前账号的真实值逐字替换为 ***，邮箱等标识同样会被替换。&#10;· 应用不会自动上传任何内容，只有你主动导出并分享后才会离开本机。&#10;· 遇到问题时导出这份日志发给开发者，能大幅缩短排查时间。"
+                    android:text="· 默认开启，应用启动即开始记录（含启动崩溃），以便排查「打不开应用」这类问题。&#10;· 记录本身保存在应用私有目录，卸载应用即清除；点击导出后，报告会被另存到/storage/emulated/0/Download/SteamCardSeller诊断日志/ 目录，方便你找到并发送。&#10;· 只保留最近 24 小时的内容，过期自动清理。&#10;· 不含 SteamID、账号名、Cookie、令牌密钥与卡牌名称；凭据类字段在写入前会按当前账号的真实值逐字替换为 ***，邮箱等标识同样会被替换。&#10;· 应用从不联网上传任何内容；日志离开本机只有两种情况：你主动导出，或崩溃/连续登录失败时自动存到本机 /storage/emulated/0/Download/SteamCardSeller诊断日志/（仅存到本机，不会外发）。&#10;· 遇到问题时导出这份日志发给开发者，能大幅缩短排查时间。"
                     android:textColor="@color/text_sub"
                     android:textSize="11sp" />
             </LinearLayout>

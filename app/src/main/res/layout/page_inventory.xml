@@ -66,16 +66,6 @@
             android:textColor="@color/accent"
             android:textSize="11sp" />
 
-        <ImageView
-            android:id="@+id/refreshBtn"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
-            android:layout_marginStart="6dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="刷新库存"
-            android:padding="10dp"
-            android:src="@drawable/ic_refresh"
-            android:tint="@color/text_sub" />
     </LinearLayout>
 
     <!-- 定价策略 -->
@@ -192,36 +182,15 @@
             android:textSize="12sp" />
     </LinearLayout>
 
-    <LinearLayout
+    <TextView
+        android:id="@+id/statsView"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
         android:paddingStart="3dp"
-        android:paddingBottom="8dp">
-
-        <TextView
-            android:id="@+id/statsView"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="下拉或点击右上角刷新库存"
-            android:textColor="@color/text_muted"
-            android:textSize="11sp" />
-
-        <!-- 说明统计口径：下方已选张数是实物张数，可能大于这里的条目数 -->
-        <TextView
-            android:id="@+id/statsHelp"
-            android:layout_width="20dp"
-            android:layout_height="20dp"
-            android:layout_marginStart="6dp"
-            android:background="@drawable/bg_pill_help"
-            android:gravity="center"
-            android:text="?"
-            android:textColor="@color/blue"
-            android:textSize="11sp"
-            android:visibility="gone" />
-    </LinearLayout>
+        android:paddingBottom="8dp"
+        android:text="下拉可刷新库存"
+        android:textColor="@color/text_muted"
+        android:textSize="11sp" />
 
     <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
         android:id="@+id/swipeRefresh"

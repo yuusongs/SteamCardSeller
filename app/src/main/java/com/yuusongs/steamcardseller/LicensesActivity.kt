@@ -17,6 +17,9 @@ class LicensesActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_licenses)
 
-        findViewById<View>(R.id.licensesBack).setOnClickListener { finish() }
+        findViewById<View>(R.id.licensesBack).setOnClickListener {
+            Diagnostics.log("点击 · 开源许可返回")
+            finish()
+        }
     }
 }

@@ -14,7 +14,10 @@ class ChangelogActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_changelog)
-        findViewById<View>(R.id.changelogBack).setOnClickListener { finish() }
+        findViewById<View>(R.id.changelogBack).setOnClickListener {
+            Diagnostics.log("点击 · 更新日志返回")
+            finish()
+        }
         render(findViewById(R.id.changelogContent))
     }
 
@@ -23,6 +26,37 @@ class ChangelogActivity : AppCompatActivity() {
         private data class Release(val version: String, val date: String, val groups: List<Group>)
 
         private val releases = listOf(
+            Release(
+                version = "1.0.6-beta 3",
+                date = "2026-12-10",
+                groups = listOf(
+                    Group("新增", listOf(
+                        "操作日志：记录页面切换、按钮点击、返回操作等行为，便于复现问题",
+                        "库存缓存：冷启动时先显示上次的卡片，不再空白等网络",
+                        "价格走势支持近一周、近一月、近一年、总览四档，时间格式随档位变化",
+                        "价格走势配色与 Steam 一致：绿色价格线、蓝色成交量柱、双轴标注",
+                        "诊断导出增加异常摘要，按时间倒序排列，失败记录一眼可见"
+                    )),
+                    Group("调整", listOf(
+                        "登录页默认进入账号密码登录，扫码登录改为点选切换",
+                        "二维码白边收紧，尺寸加大，更接近 Steam 官网样式",
+                        "导出报告保存到「下载/SteamCardSeller诊断日志」，不再弹分享面板",
+                        "应用启动即开始记录日志（含启动崩溃），不再等隐私条款同意",
+                        "崩溃或连续登录失败时自动存一份报告，方便反馈问题",
+                        "最低支持版本提升到 Android 10"
+                    )),
+                    Group("修复", listOf(
+                        "从登录页返回会退出应用而非回到上一页",
+                        "上架失败的卡仍被勾选，导致底部总价一直显示「查询中」",
+                        "取价失败时无法区分限流与真的无人成交",
+                        "切换账号时清 Cookie 阻塞界面造成的卡顿",
+                        "返回箭头方向错误，六个页面统一为左向箭头",
+                        "弹窗底部露出方形灰角",
+                        "检查更新、开源许可等页面返回行为不一致",
+                        "移除已删除按钮对应的过时提示文案"
+                    ))
+                )
+            ),
             Release(
                 version = "1.0.6-beta 2",
                 date = "2026-12-10",

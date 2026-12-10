@@ -8,10 +8,35 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <!-- 添加账号流程才显示：返回切换账号页 -->
+        <LinearLayout
+            android:id="@+id/loginBackBar"
+            android:layout_width="match_parent"
+            android:layout_height="54dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="8dp"
+            android:visibility="gone">
+
+            <ImageView
+                android:id="@+id/loginBack"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="返回"
+                android:padding="10dp"
+                android:src="@drawable/ic_arrow_back" />
+        </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
         android:gravity="center_horizontal"
         android:orientation="vertical"
         android:paddingStart="26dp"
-        android:paddingTop="72dp"
+        android:paddingTop="24dp"
         android:paddingEnd="26dp"
         android:paddingBottom="28dp">
 
@@ -29,14 +54,6 @@
             android:textSize="24sp"
             android:textStyle="bold" />
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="5dp"
-            android:text="看清价格，再把卡片交给下一个玩家"
-            android:textColor="@color/text_sub"
-            android:textSize="12sp" />
-
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="44dp"
@@ -45,25 +62,27 @@
             android:orientation="horizontal"
             android:padding="4dp">
 
-            <TextView
-                android:id="@+id/loginModeQr"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:background="@drawable/bg_segment_active"
-                android:gravity="center"
-                android:text="扫码登录"
-                android:textColor="@color/blue"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-
+            <!-- 账号密码在左、扫码登录在右；默认选中扫码，所以高亮样式挂在它身上 -->
+            <!-- 账号密码在左且默认选中，高亮样式挂在它身上 -->
             <TextView
                 android:id="@+id/loginModePassword"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="1"
+                android:background="@drawable/bg_segment_active"
                 android:gravity="center"
                 android:text="账号密码"
+                android:textColor="@color/blue"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/loginModeQr"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:text="扫码登录"
                 android:textColor="@color/text_sub"
                 android:textSize="14sp" />
         </LinearLayout>
@@ -73,16 +92,18 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="22dp"
+            android:visibility="gone"
             android:gravity="center_horizontal"
             android:orientation="vertical">
 
             <ImageView
                 android:id="@+id/qrImage"
-                android:layout_width="230dp"
-                android:layout_height="230dp"
+                android:layout_width="248dp"
+                android:layout_height="248dp"
                 android:background="@drawable/bg_qr_frame"
                 android:contentDescription="Steam 登录二维码"
-                android:padding="10dp" />
+                android:padding="4dp"
+                android:scaleType="fitCenter" />
 
             <TextView
                 android:id="@+id/qrHint"
@@ -129,8 +150,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="22dp"
-            android:orientation="vertical"
-            android:visibility="gone">
+            android:orientation="vertical">
 
             <EditText
                 android:id="@+id/accountInput"
@@ -217,5 +237,6 @@
             android:text="网页登录（备用）"
             android:textColor="@color/text_muted"
             android:textSize="11sp" />
+    </LinearLayout>
     </LinearLayout>
 </ScrollView>

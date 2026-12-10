@@ -27,6 +27,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -38,6 +39,7 @@ import androidx.recyclerview.widget.RecyclerView
 import coil.load
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -79,7 +81,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var profileAvatar: ImageView
     private lateinit var profileNickname: TextView
     private lateinit var profileSteamId: TextView
-    private lateinit var refreshBtn: ImageView
     private lateinit var normalOptions: LinearLayout
     private lateinit var foilOptions: LinearLayout
     private lateinit var filterAll: TextView
@@ -87,7 +88,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var filterFoil: TextView
     private lateinit var selectAllBtn: TextView
     private lateinit var statsView: TextView
-    private lateinit var statsHelp: TextView
     private lateinit var cardList: RecyclerView
     private lateinit var bottomSellBar: View
     private lateinit var selectionSummary: TextView
@@ -137,6 +137,40 @@ class MainActivity : AppCompatActivity() {
     private var steamId = ""
     private var sessionId = ""
     private var cookies = ""
+
+    /**
+     * 是否已经因登录失败而自动导出过报告。
+     *
+     * 用户反复重试的耐心有限，没必要等到积累若干次才留证据；
+     * 第一次失败就落一份，后续再失败也不重复生成，避免刷屏。
+     */
+    private var loginFailExported = false
+
+    /**
+     * 「切换账号 → 添加账号」流程中暂存的原账号快照。
+     *
+     * resetSessionForLogin 会清空内存与持久化凭据，若不在这里留一份，
+     * 用户一旦从这个登录页返回，原账号就再也找不回来，只能重登。
+     * 非 null 同时表示「当前正处于添加账号流程」。
+     */
+    private var addAccountBackup: StoredAccount? = null
+
+    /** 本实例是「添加账号」启动的，同意隐私条款后需直接进登录页。 */
+    private var pendingStartAdd = false
+
+    private lateinit var loginBackBar: android.view.View
+
+    /**
+     * 登录失败统一处理。
+     *
+     * 登录是进入应用的唯一入口，任何形态的失败都意味着用户可能彻底用不了，
+     * 因此这里集中做两件事：记日志、首次失败时自动把报告存到公共目录。
+     */
+    private fun onLoginFailed() {
+        if (loginFailExported) return
+        loginFailExported = true
+        Diagnostics.autoExportToPublic(this, "登录失败")
+    }
     private var accountName = ""
     private var refreshToken = ""
     private var currentAccount: StoredAccount? = null
@@ -190,7 +224,10 @@ class MainActivity : AppCompatActivity() {
 
         adapter = CardAdapter(
             mutableListOf(),
-            onItemClick = { showCardDetail(it) },
+            onItemClick = {
+                Diagnostics.log("点击 · 打开卡片详情")
+                showCardDetail(it)
+            },
             onSelectionChanged = { updateSelectionSummary() },
             modeProvider = { modeFor(it) },
             onRetryPrice = { retryCardPrice(it) }
@@ -198,13 +235,27 @@ class MainActivity : AppCompatActivity() {
         cardList.layoutManager = LinearLayoutManager(this)
         cardList.adapter = adapter
 
+        // 由切换账号页带 EXTRA_START_ADD 启动时，直接进入添加账号流程
+        if (savedInstanceState == null &&
+            intent?.getBooleanExtra(AccountSwitchActivity.EXTRA_START_ADD, false) == true
+        ) {
+            intent.removeExtra(AccountSwitchActivity.EXTRA_START_ADD)
+            pendingStartAdd = true
+        }
+
         PrivacyNotice.show(this) {
             // 用户同意隐私条款后才开始记录诊断日志
             Diagnostics.onPrivacyAccepted(this)
             // 设备环境快照只写一次（含 WebView 内核版本），
             // 老版本 WebView 是网页登录失败的常见根因，排障时需要先看这一行。
             Diagnostics.logDeviceSnapshot(webViewVersionName())
-            restoreSession()
+            if (pendingStartAdd) {
+                // 添加账号：不恢复原账号，直接展示登录页
+                pendingStartAdd = false
+                prepareAddAccountForNewInstance()
+            } else {
+                restoreSession()
+            }
         }
     }
 
@@ -225,8 +276,9 @@ class MainActivity : AppCompatActivity() {
         if (savedAccount != null) {
             applyAccount(savedAccount)
         } else {
+            // 默认进入账号密码登录：不再自动开扫码，
+            // 用户点「扫码登录」时才去拉二维码，避免白白发一次请求。
             showLogin()
-            startQrLogin()
         }
     }
 
@@ -250,20 +302,35 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // Activity 实例被复用时从这里进来：切换账号页发起了「添加账号」
+        if (intent.getBooleanExtra(AccountSwitchActivity.EXTRA_START_ADD, false)) {
+            intent.removeExtra(AccountSwitchActivity.EXTRA_START_ADD)
+            prepareAddAccount()
+        }
+    }
+
+    override fun onDestroy() {
+        Diagnostics.log("MainActivity 销毁")
+        super.onDestroy()
+    }
+
     override fun onResume() {
         super.onResume()
         // 切后台再回来时不要重新生成二维码：保留当前会话和已显示的码，
         // 否则用户刚截的图会失效。只有会话已经结束才重新拉取。
         if (qrSession != null && authJob?.isActive == true) return
-        if (qrSession != null && authJob?.isActive != true) {
-            // 会话已结束（超时或被取消），重新开始一次扫码流程。
+        // 只有停在扫码面板时才恢复扫码；用密码登录时不该凭空拉二维码
+        if (qrGroup.visibility == View.VISIBLE && qrSession != null) {
             startQrLogin()
         }
     }
 
-    private fun applyAccount(account: StoredAccount) {
+    private fun applyAccount(account: StoredAccount, refresh: Boolean = true) {
         try {
-            applyAccountInternal(account)
+            applyAccountInternal(account, refresh)
         } catch (_: Exception) {
             // Never let a storage/Keystore failure crash the app; fall back to the login page.
             loadingAccount = false
@@ -271,12 +338,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun applyAccountInternal(account: StoredAccount) {
+    /**
+     * @param refresh 是否联网刷新库存与资料。
+     *   取消「添加账号」时要恢复原账号，但不能再打一次网络请求——
+     *   用户刚拿到的价格与勾选状态都在内存里，重刷等于把它们丢掉。
+     */
+    private fun applyAccountInternal(account: StoredAccount, refresh: Boolean = true) {
         loadingAccount = true
         inventoryRequestId++
         refreshing = false
         authJob?.cancel()
-        CookieManager.getInstance().removeAllCookies(null)
+        // 清 Cookie 是同步磁盘操作，放在主线程会明显卡顿（切换账号尤其明显），
+        // 挪到后台执行；本方法随后会立刻用新账号的 Cookie 覆盖，不存在竞态问题。
+        lifecycleScope.launch(Dispatchers.IO) {
+            CookieManager.getInstance().removeAllCookies(null)
+        }
         steamId = account.steamId
         sessionId = account.sessionId
         cookies = account.cookies
@@ -312,18 +388,28 @@ class MainActivity : AppCompatActivity() {
         autoConfirmSwitch.isChecked = account.autoConfirm
         identitySecretInput.setText(account.identitySecret)
         setupOptions()
-        allItems.clear()
-        adapter.items.clear()
-        adapter.notifyDataSetChanged()
-        updateSelectionSummary()
+        // 恢复列表：
+        // - 联网刷新时先铺本地缓存，界面立刻有内容（冷启动不再空白数秒）；
+        // - 不刷新时（取消添加账号）列表本来就还在内存里，直接保留，
+        //   绝不 clear，否则用户刚拿到的价格和勾选会全部丢失。
+        if (refresh) {
+            val cached = InventoryCache.load(this, account.steamId)
+            allItems.clear()
+            adapter.items.clear()
+            if (cached.isNotEmpty()) allItems.addAll(cached)
+            applyFilter()
+            updateSelectionSummary()
+        }
         showMain()
         loadingAccount = false
-        loadProfile()
-        refreshInventory(silent = true)
-        // 手续费下限与费率随钱包和发行商而变，拉到真实值后界面价格才与
-        // Steam 确认页对得上。拉失败会退回人民币默认值。
-        lifecycleScope.launch(Dispatchers.IO) {
-            runCatching { api?.fetchPricingConfig() }
+        if (refresh) {
+            loadProfile()
+            refreshInventory(silent = true)
+            // 手续费下限与费率随钱包和发行商而变，拉到真实值后界面价格才与
+            // Steam 确认页对得上。拉失败会退回人民币默认值。
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching { api?.fetchPricingConfig() }
+            }
         }
     }
 
@@ -377,18 +463,89 @@ class MainActivity : AppCompatActivity() {
         currentAccount = account
     }
 
+    /**
+     * 由切换账号页新起的实例进入添加流程。
+     *
+     * 与 prepareAddAccount 的区别：这里不需要备份原账号——
+     * 原账号在返回栈下方的旧实例里完好保存，本实例只负责提供登录界面，
+     * 取消时直接 finish 即可回到切换账号页。
+     */
+    private fun prepareAddAccountForNewInstance() {
+        Diagnostics.log("进入添加账号 · 新实例")
+        // 清 Cookie 是同步磁盘操作，放后台避免主线程卡顿
+        lifecycleScope.launch(Dispatchers.IO) {
+            CookieManager.getInstance().removeAllCookies(null)
+        }
+        resetSessionForLogin()
+        loginBackBar.visibility = android.view.View.VISIBLE
+    }
+
     private fun prepareAddAccount() {
         persistCurrentAccount()
+        // 备份当前账号：resetSessionForLogin 会清空内存与持久化凭据，
+        // 没有这份快照，用户取消添加后就再也回不到原账号。
+        addAccountBackup = currentAccount ?: accountStore.listAccounts()
+            .firstOrNull { it.steamId == steamId }
+        Diagnostics.log("进入添加账号 · 原账号=${if (steamId.isBlank()) "无" else "有"}")
         resetSessionForLogin()
-        toast("请登录要添加的新账号")
+        loginBackBar.visibility = android.view.View.VISIBLE
     }
+
+    /**
+     * 从添加账号的登录页返回。
+     *
+     * 恢复进入添加流程前的账号；若当时就没有账号（首次使用），则回到切换账号页。
+     * 关键在于不能把用户扔在登录页上——原实现的返回会直接退出应用。
+     */
+private fun cancelAddAccount() {
+        // 取消添加账号：恢复原账号，然后结束本页，让切换账号页回到前台。
+        //
+        // 这里必须 finish()：切换账号页在发起添加时留在返回栈里，
+        // 只有结束 MainActivity，用户才会真正「退回到上一页」，
+        // 而不是先看到库存页、再按一次才回到切换账号页。
+        // 恢复账号数据是为了让下次进入时仍是原账号，不是为了让界面停留。
+        authJob?.cancel()
+        Diagnostics.log("取消添加账号 · 返回上一页")
+        loginBackBar.visibility = android.view.View.GONE
+        val backup = addAccountBackup
+        addAccountBackup = null
+        if (backup != null) {
+            accountStore.setCurrent(backup.steamId)
+            restoreAccountState(backup)
+        }
+        finish()
+    }
+
+    /**
+     * 只恢复账号数据，不改动界面也不联网。
+     *
+     * cancelAddAccount 随后会 finish()，界面即将被销毁，
+     * 因此这里只需把内存与持久化状态还原，避免下次启动落到登录页。
+     */
+    private fun restoreAccountState(account: StoredAccount) {
+        runCatching {
+            steamId = account.steamId
+            sessionId = account.sessionId
+            cookies = account.cookies
+            refreshToken = account.refreshToken
+            accountName = account.accountName
+            currentAccount = account
+            api = SteamApi(account.cookies)
+            persistCurrentAccount()
+            loadingAccount = false
+        }
+    }
+
+
 
     private fun resetSessionForLogin() {
         loadingAccount = true
         inventoryRequestId++
         refreshing = false
         authJob?.cancel()
-        CookieManager.getInstance().removeAllCookies(null)
+        lifecycleScope.launch(Dispatchers.IO) {
+            CookieManager.getInstance().removeAllCookies(null)
+        }
         api = null
         steamId = ""
         sessionId = ""
@@ -417,19 +574,20 @@ class MainActivity : AppCompatActivity() {
         profileNickname.text = "Steam 玩家"
         steamIdText.text = ""
         profileSteamId.text = ""
+        InventoryCache.clear(this, steamId)
         allItems.clear()
         adapter.items.clear()
         adapter.notifyDataSetChanged()
         updateSelectionSummary()
         showLogin()
         loadingAccount = false
-        startQrLogin()
     }
 
     private fun bindViews() {
         loginPanel = findViewById(R.id.loginPanel)
         mainPanel = findViewById(R.id.mainPanel)
         webView = findViewById(R.id.webView)
+        loginBackBar = findViewById(R.id.loginBackBar)
         qrGroup = findViewById(R.id.qrGroup)
         passwordGroup = findViewById(R.id.passwordGroup)
         loginModeQr = findViewById(R.id.loginModeQr)
@@ -454,7 +612,6 @@ class MainActivity : AppCompatActivity() {
         profileAvatar = findViewById(R.id.profileAvatar)
         profileNickname = findViewById(R.id.profileNickname)
         profileSteamId = findViewById(R.id.profileSteamId)
-        refreshBtn = findViewById(R.id.refreshBtn)
         normalOptions = findViewById(R.id.normalOptions)
         foilOptions = findViewById(R.id.foilOptions)
         filterAll = findViewById(R.id.filterAll)
@@ -462,7 +619,6 @@ class MainActivity : AppCompatActivity() {
         filterFoil = findViewById(R.id.filterFoil)
         selectAllBtn = findViewById(R.id.selectAllBtn)
         statsView = findViewById(R.id.statsView)
-        statsHelp = findViewById(R.id.statsHelp)
         // setupListeners 里会配置下拉刷新的配色，因此必须在这里一并绑定，
         // 不能在 setupListeners 之后才赋值，否则启动即抛 UninitializedPropertyAccessException。
         swipeRefresh = findViewById(R.id.swipeRefresh)
@@ -479,6 +635,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupListeners() {
         loginModeQr.setOnClickListener {
+            Diagnostics.log("点击 · 登录方式切到扫码")
             authJob?.cancel()
             qrGroup.visibility = View.VISIBLE
             passwordGroup.visibility = View.GONE
@@ -490,6 +647,7 @@ class MainActivity : AppCompatActivity() {
             startQrLogin()
         }
         loginModePassword.setOnClickListener {
+            Diagnostics.log("点击 · 登录方式切到密码")
             authJob?.cancel()
             qrGroup.visibility = View.GONE
             passwordGroup.visibility = View.VISIBLE
@@ -500,8 +658,12 @@ class MainActivity : AppCompatActivity() {
             loginStatus.text = ""
             accountInput.setText(prefs().getString("lastAccount", "") ?: "")
         }
-        qrRefresh.setOnClickListener { startQrLogin() }
+        qrRefresh.setOnClickListener {
+            Diagnostics.log("点击 · 刷新登录二维码")
+            startQrLogin()
+        }
         qrCopy.setOnClickListener {
+            Diagnostics.log("点击 · 复制登录链接")
             val url = qrSession?.challengeUrl ?: return@setOnClickListener
             val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("Steam 登录链接", url))
@@ -512,38 +674,100 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             }
         }
-        loginBtn.setOnClickListener { startCredentialLogin() }
-        fallbackWebBtn.setOnClickListener { showWebLogin() }
+        loginBtn.setOnClickListener {
+            Diagnostics.log("点击 · 账号密码登录")
+            startCredentialLogin()
+        }
+        fallbackWebBtn.setOnClickListener {
+            Diagnostics.log("点击 · 网页登录（备用）")
+            showWebLogin()
+        }
+        findViewById<android.view.View>(R.id.loginBack).setOnClickListener {
+            Diagnostics.log("点击 · 登录页返回")
+            cancelAddAccount()
+        }
+        // 系统返回键：处于「添加账号」的登录页时，退回原账号，
+        // 而不是直接退出应用（原行为会让用户以为应用崩了，只能杀后台重登）。
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                Diagnostics.log(
+                    "系统返回键 · 添加流程=${addAccountBackup != null}"
+                )
+                if (addAccountBackup != null) {
+                    // 正处于添加账号流程：回到原账号，而不是退出应用
+                    cancelAddAccount()
+                } else {
+                    // 其余情况交还系统：先禁用回调再派发，派发后恢复，
+                    // 否则会被自身反复拦截，造成页面来回跳。
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                    isEnabled = true
+                }
+            }
+        })
 
-        refreshBtn.setOnClickListener { refreshInventory() }
 
         // 下拉刷新：此前提示文字已经承诺「下拉或点击右上角刷新库存」，
         // 但实际只实现了按钮，用户下拉没有反应。
         swipeRefresh.setColorSchemeColors(ContextCompat.getColor(this, R.color.accent))
         swipeRefresh.setProgressBackgroundColorSchemeColor(ContextCompat.getColor(this, R.color.surface_elevated))
         swipeRefresh.setDistanceToTriggerSync(160)
-        swipeRefresh.setOnRefreshListener { refreshInventory() }
-        filterAll.setOnClickListener { setFilter(0) }
+        swipeRefresh.setOnRefreshListener {
+            Diagnostics.log("操作 · 下拉刷新库存")
+            refreshInventory()
+        }
+        filterAll.setOnClickListener {
+            Diagnostics.log("点击 · 筛选全部")
+            setFilter(0)
+        }
         // 统计口径说明：条目数与实物张数可能不同，用户看到两个数字容易以为出错
-        statsHelp.setOnClickListener { showStatsHelp() }
-        filterNormal.setOnClickListener { setFilter(1) }
-        filterFoil.setOnClickListener { setFilter(2) }
-        selectAllBtn.setOnClickListener { toggleSelectAll() }
-        sellBtn.setOnClickListener { sellItems(allItems.filter { it.selected }) }
 
-        navInventory.setOnClickListener { showInventoryTab() }
-        navProfile.setOnClickListener { showProfileTab() }
-        findViewById<View>(R.id.aboutRow).setOnClickListener { startActivity(Intent(this, AboutActivity::class.java)) }
-        findViewById<Button>(R.id.confirmHelpBtn).setOnClickListener { showConfirmHelp() }
+        filterNormal.setOnClickListener {
+            Diagnostics.log("点击 · 筛选普通卡")
+            setFilter(1)
+        }
+        filterFoil.setOnClickListener {
+            Diagnostics.log("点击 · 筛选闪卡")
+            setFilter(2)
+        }
+        selectAllBtn.setOnClickListener {
+            Diagnostics.log("点击 · 全选/取消全选")
+            toggleSelectAll()
+        }
+        sellBtn.setOnClickListener {
+            Diagnostics.log("点击 · 开始上架")
+            sellItems(allItems.filter { it.selected })
+        }
+
+        navInventory.setOnClickListener {
+            Diagnostics.log("点击 · 底部导航：库存")
+            showInventoryTab()
+        }
+        navProfile.setOnClickListener {
+            Diagnostics.log("点击 · 底部导航：我的")
+            showProfileTab()
+        }
+        findViewById<View>(R.id.aboutRow).setOnClickListener {
+            Diagnostics.log("点击 · 进入关于页")
+            startActivity(Intent(this, AboutActivity::class.java))
+        }
+        findViewById<Button>(R.id.confirmHelpBtn).setOnClickListener {
+            Diagnostics.log("点击 · 查看免确认帮助")
+            showConfirmHelp()
+        }
         findViewById<TextView>(R.id.aboutVersionHint).text = "v${BuildConfig.VERSION_NAME}"
         findViewById<View>(R.id.diagnosticsRow).setOnClickListener {
             startActivity(Intent(this, DiagnosticsActivity::class.java))
         }
         findViewById<Button>(R.id.switchAccountBtn).setOnClickListener {
             persistCurrentAccount()
+            Diagnostics.log("打开切换账号页")
             accountSwitchLauncher.launch(Intent(this, AccountSwitchActivity::class.java))
         }
-        findViewById<Button>(R.id.logoutBtn).setOnClickListener { confirmLogout() }
+        findViewById<Button>(R.id.logoutBtn).setOnClickListener {
+            Diagnostics.log("点击 · 退出登录")
+            confirmLogout()
+        }
 
         autoConfirmSwitch.isChecked = prefs().getBoolean("autoConfirm", false)
         identitySecretInput.setText(prefs().getString("identitySecret", "") ?: "")
@@ -648,12 +872,16 @@ class MainActivity : AppCompatActivity() {
     // ---------- 登录 ----------
 
     private fun showLogin() {
+        Diagnostics.log("界面 · 切换到登录页")
         webView.visibility = View.GONE
         loginPanel.visibility = View.VISIBLE
         mainPanel.visibility = View.GONE
+        // 每次进入登录页都回到「账号密码」这个默认起点
+        resetToPasswordLogin()
     }
 
     private fun showMain() {
+        Diagnostics.log("界面 · 切换到主页面")
         loginPanel.visibility = View.GONE
         webView.visibility = View.GONE
         mainPanel.visibility = View.VISIBLE
@@ -667,6 +895,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
+    /**
+     * 把登录面板重置为默认状态：账号密码页在前、选中。
+     *
+     * 布局已按密码优先排布，这里负责清掉可能残留的扫码会话与二维码，
+     * 保证每次进入登录页都是同一个起点。
+     */
+    private fun resetToPasswordLogin() {
+        authJob?.cancel()
+        qrSession = null
+        qrGroup.visibility = View.GONE
+        passwordGroup.visibility = View.VISIBLE
+        loginModePassword.setBackgroundResource(R.drawable.bg_segment_active)
+        loginModePassword.setTextColor(ContextCompat.getColor(this, R.color.blue))
+        loginModeQr.setBackgroundColor(Color.TRANSPARENT)
+        loginModeQr.setTextColor(ContextCompat.getColor(this, R.color.text_sub))
+        loginStatus.text = ""
+    }
+
     private fun showWebLogin() {
         authJob?.cancel()
         loginPanel.visibility = View.GONE
@@ -761,6 +1007,10 @@ class MainActivity : AppCompatActivity() {
                 pollAndFinish(session.clientId, session.requestId, "", session.intervalSec)
             } catch (e: Exception) {
                 if (isActive) {
+                    // 扫码是主登录路径，失败时必须留痕：
+                    // 用户往往就是卡在这一步，而此前这里是完全静默的。
+                    Diagnostics.logFailure("扫码登录", e)
+                    onLoginFailed()
                     qrHint.text = "二维码获取失败，请点刷新重试"
                     loginStatus.text = e.message ?: "网络异常"
                 }
@@ -769,7 +1019,15 @@ class MainActivity : AppCompatActivity() {
     }
     private fun renderQr(url: String) {
         try {
-            val matrix = QRCodeWriter().encode(url, BarcodeFormat.QR_CODE, 512, 512)
+            // 用 HintType.MARGIN 把静区压到 1 个模块宽。
+            // 默认的 4 个模块会在 512 像素图上留出约 40px 白边，
+            // 再经 ImageView 缩放后看着就是一圈很厚的空白。
+            // 保留 1 个模块既能贴合白底卡片，又不影响扫码识别。
+            val hints = mapOf(EncodeHintType.MARGIN to 1)
+            val matrix = QRCodeWriter().encode(
+                url, BarcodeFormat.QR_CODE, 512, 512,
+                hints as Map<EncodeHintType, Any>
+            )
             val bmp = Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
             for (x in 0 until matrix.width) {
                 for (y in 0 until matrix.height) {
@@ -827,6 +1085,7 @@ class MainActivity : AppCompatActivity() {
                 pollAndFinish(session.clientId, session.requestId, account, session.intervalSec)
             } catch (e: Exception) {
                 Diagnostics.logFailure("登录 Steam", e)
+                onLoginFailed()
                 loginStatus.text = e.message ?: "登录失败，请稍后重试"
                 loginBtn.text = "登录 Steam"
                 loginBtn.isEnabled = true
@@ -863,6 +1122,10 @@ class MainActivity : AppCompatActivity() {
             }
             delay(waitMs)
         }
+        // 走到这里说明用户始终没有批准登录（常见于扫码后点了取消、
+        // 或在手机上迟迟未确认）。这也属于「进不去应用」的形态，需要留痕。
+        Diagnostics.log("登录失败 · 扫码后未确认，等待超时")
+        onLoginFailed()
         throw IllegalStateException("登录等待超时，请刷新二维码或重新登录")
     }
 
@@ -874,6 +1137,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
         Diagnostics.log("登录成功 · 方式=Steam 认证")
+        loginFailExported = false
+        addAccountBackup = null
+        loginBackBar.visibility = android.view.View.GONE
         steamId = tokens.steamId
         loadPendingAssets(tokens.steamId)
         sessionId = tokens.sessionId
@@ -1041,6 +1307,8 @@ class MainActivity : AppCompatActivity() {
                 allItems.clear()
                 allItems.addAll(cards)
                 applyFilter()
+                // 落盘缓存，供下次冷启动秒开
+                InventoryCache.save(this@MainActivity, requestSteamId, cards)
                 val foilCount = cards.count { it.isFoil }
                 val totalUnits0 = cards.sumOf { it.amount.coerceAtLeast(1) }
                 val foilUnits0 = cards.filter { it.isFoil }.sumOf { it.amount.coerceAtLeast(1) }
@@ -1050,6 +1318,7 @@ class MainActivity : AppCompatActivity() {
                 val priceMap = HashMap<String, PriceInfo?>()
                 // 记录每个查询失败的名称与原因，供日志与「重新获取价格」使用
                 val failedPrices = LinkedHashMap<String, String>()
+                var pricedUnits = 0
                 for ((index, name) in unique.withIndex()) {
                     if (requestId != inventoryRequestId || requestSteamId != steamId) return@launch
                     val info = withContext(Dispatchers.IO) { currentApi.fetchPrice(name) }
@@ -1057,13 +1326,17 @@ class MainActivity : AppCompatActivity() {
                     if (info == null) {
                         failedPrices[name] = currentApi.lastPriceError.ifBlank { "未知原因" }
                     }
+                    // 按实物张数累计进度：同名卡叠放的 amount 一并计入，
+                    // 这样分母与统计行的总张数一致，不会再出现两个对不上的数字。
+                    pricedUnits += cards.filter { it.hashName == name }
+                        .sumOf { it.amount.coerceAtLeast(1) }
                     if (index % 5 == 0) {
                         withContext(Dispatchers.Main) {
                             if (requestId == inventoryRequestId && requestSteamId == steamId) {
                                 // 这里是按卡牌种类查价，同名卡只查一次；
                                 // 与下方「已选 n 张」的实体张数不是同一个口径，
                                 // 因此标清「种」，避免看成对不上的数字。
-                                statsView.text = "正在查询价格 ${index + 1}/${unique.size}…"
+                                statsView.text = "正在查询价格 ${pricedUnits}/${totalUnits0} 张…"
                             }
                         }
                     }
@@ -1081,6 +1354,9 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         ""
                     }
+                    // 取价失败就无法定价，留着勾选只会让用户误以为「这张也会被挂出去」，
+                    // 并且会把总价卡在「查询中」。这里直接取消勾选，用户补价后再手动勾上。
+                    if (price == null) card.selected = false
                 }
                 // 汇总写一条日志：价格查询失败往往是网络抖动或限流，
                 // 用户看到「跳过了几张」时，需要能查到当时到底失败在哪一步。
@@ -1103,7 +1379,7 @@ class MainActivity : AppCompatActivity() {
                 val foilUnits = cards.filter { it.isFoil }.sumOf { it.amount.coerceAtLeast(1) }
                 statsView.text = "共 $totalUnits 张 · 普通 ${totalUnits - foilUnits} 张 · 闪卡 $foilUnits 张"
                 // 条目数少于张数说明存在同名卡叠放，显示问号供用户查看原因
-                statsHelp.visibility = if (cards.size < totalUnits) View.VISIBLE else View.GONE
+
                     }
                 }
             } catch (e: Exception) {
@@ -1226,23 +1502,7 @@ class MainActivity : AppCompatActivity() {
      * 库存接口按「条目」返回，同一个条目里可能叠着多张同名卡（amount > 1）。
      * 因此列表条目数会少于实物张数，这不是数据错误。
      */
-    private fun showStatsHelp() {
-        val selected = allItems.filter { it.selected }
-        val entries = allItems.size
-        val units = allItems.sumOf { it.amount.coerceAtLeast(1) }
-        val msg = "库存里同一个卡牌可能一次叠着多张，列表把它们合并成一行显示。\n\n" +
-            "所以条目数和实物张数会不一样：\n" +
-            "· 当前共 $entries 个条目\n" +
-            "· 展开后是 $units 张卡\n" +
-            "· 已选 ${selected.size} 个条目，" +
-            "共 ${selected.sumOf { it.amount.coerceAtLeast(1) }} 张\n\n" +
-            "上架时按实际张数逐张挂出，不影响结果。"
-        AlertDialog.Builder(this)
-            .setTitle("为什么数字对不上")
-            .setMessage(msg)
-            .setPositiveButton("知道了", null)
-            .show()
-    }
+
 
     private fun updateSelectionSummary() {
         val selected = allItems.filter { it.selected }
@@ -1259,7 +1519,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
         selectionSummary.text = "已选 ${selected.size} 张"
-        selectionEstimate.text = if (priced < selected.size) {
+        // 判定依据改为「是否还有卡在等待价格」，而不是「已选里有几张没价」。
+        // 取价失败的卡已自动取消勾选，不应再让底部一直停在「查询中」。
+        val stillQuerying = selected.any { it.lowestCents < 0 && it.priceError.isBlank() }
+        selectionEstimate.text = if (stillQuerying) {
             "价格查询中…"
         } else {
             "预计到手 ¥%.2f".format(sum)
@@ -1278,8 +1541,10 @@ class MainActivity : AppCompatActivity() {
         val game = view.findViewById<TextView>(R.id.dGame)
         val info = view.findViewById<TextView>(R.id.dInfo)
         val chart = view.findViewById<ChartView>(R.id.dChart)
+        val chartError = view.findViewById<TextView>(R.id.dChartError)
         val week = view.findViewById<Button>(R.id.dWeek)
         val month = view.findViewById<Button>(R.id.dMonth)
+        val year = view.findViewById<Button>(R.id.dYear)
         val all = view.findViewById<Button>(R.id.dAll)
         val customPrice = view.findViewById<EditText>(R.id.dCustomPrice)
         val customReceive = view.findViewById<TextView>(R.id.dCustomReceive)
@@ -1336,6 +1601,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
         resetPrice.setOnClickListener {
+            Diagnostics.log("点击 · 恢复默认定价")
             item.customBuyerCents = null
             customPrice.setText("")
             refreshCustomReceive()
@@ -1346,20 +1612,40 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
 
         var history: List<PricePoint> = emptyList()
-        fun applyRange(count: Int) {
+        // 与 Steam 一致：周/月精确到小时，年/总览只到日期。
+        // 采样点是按小时聚合的（一天 24 个），所以周=7*24、月=30*24、年=365*24。
+        fun applyRange(count: Int, withHour: Boolean) {
             val data = if (count <= 0 || history.size <= count) history else history.takeLast(count)
+            chart.setDateFormatter { raw ->
+                val d = parseSteamDate(raw)
+                if (withHour) d.withHour else d.dateOnly
+            }
             chart.setData(data)
         }
         fun styleRange(active: Button) {
-            listOf(week, month, all).forEach {
+            listOf(week, month, year, all).forEach {
                 it.setBackgroundResource(if (it === active) R.drawable.bg_segment_active else android.R.color.transparent)
                 it.setTextColor(ContextCompat.getColor(this, if (it === active) R.color.blue else R.color.text_sub))
             }
         }
-        week.setOnClickListener { applyRange(24 * 7); styleRange(week) }
-        month.setOnClickListener { applyRange(24 * 30); styleRange(month) }
-        all.setOnClickListener { applyRange(0); styleRange(all) }
+        week.setOnClickListener {
+            Diagnostics.log("点击 · 走势范围：近一周")
+            applyRange(24 * 7, true); styleRange(week)
+        }
+        month.setOnClickListener {
+            Diagnostics.log("点击 · 走势范围：近一月")
+            applyRange(24 * 30, true); styleRange(month)
+        }
+        year.setOnClickListener {
+            Diagnostics.log("点击 · 走势范围：近一年")
+            applyRange(24 * 365, false); styleRange(year)
+        }
+        all.setOnClickListener {
+            Diagnostics.log("点击 · 走势范围：总览")
+            applyRange(0, false); styleRange(all)
+        }
         view.findViewById<Button>(R.id.dSellOne).setOnClickListener {
+            Diagnostics.log("点击 · 单张上架")
             dialog.dismiss()
             sellItems(listOf(item))
         }
@@ -1367,11 +1653,29 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 history = withContext(Dispatchers.IO) { currentApi.fetchPriceHistory(item.hashName) }
-                info.text = baseInfo() + if (history.isEmpty()) "\n暂无走势数据" else "\n共 ${history.size} 个采样点"
-                applyRange(24 * 30)
+                // 走势的状态放在图表上方，价格信息（info）只保留行情数据，
+                // 避免把「走势加载失败」混进价格描述里。
+                val chartMsg = when {
+                    history.isNotEmpty() -> ""
+                    currentApi.lastHistoryError == "HTTP 429" ->
+                        "Steam 请求过于频繁，请稍后再试"
+                    currentApi.lastHistoryError.isNotBlank() ->
+                        "走势加载失败（${currentApi.lastHistoryError}）"
+                    else -> "暂无人成交记录"
+                }
+                Diagnostics.log(
+                    "价格走势 · ${if (history.isEmpty()) "失败 " + currentApi.lastHistoryError else "成功 ${history.size} 个采样点"}"
+                )
+                info.text = baseInfo()
+                chartError.text = chartMsg
+                chartError.visibility = if (chartMsg.isBlank()) View.GONE else View.VISIBLE
+                applyRange(24 * 30, true)
                 styleRange(month)
             } catch (e: Exception) {
-                info.text = baseInfo() + "\n走势加载失败：${e.message}"
+                Diagnostics.logFailure("价格走势", e)
+                info.text = baseInfo()
+                chartError.text = "走势加载失败（${e.message}）"
+                chartError.visibility = View.VISIBLE
             }
         }
     }

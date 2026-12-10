@@ -129,6 +129,17 @@
         android:textSize="13sp"
         android:textStyle="bold" />
 
+    <!-- 走势加载失败时显示在这里，而不是塞进上方价格信息里 -->
+    <TextView
+        android:id="@+id/dChartError"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:lineSpacingExtra="4dp"
+        android:textColor="@color/text_sub"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
     <com.yuusongs.steamcardseller.ChartView
         android:id="@+id/dChart"
         android:layout_width="match_parent"
@@ -164,12 +175,22 @@
             android:textSize="12sp" />
 
         <Button
+            android:id="@+id/dYear"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@android:color/transparent"
+            android:text="近一年"
+            android:textColor="@color/text_sub"
+            android:textSize="12sp" />
+
+        <Button
             android:id="@+id/dAll"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
             android:background="@android:color/transparent"
-            android:text="全部"
+            android:text="总览"
             android:textColor="@color/text_sub"
             android:textSize="12sp" />
     </LinearLayout>
