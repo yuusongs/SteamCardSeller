@@ -1054,7 +1054,10 @@ class MainActivity : AppCompatActivity() {
                     if (index % 5 == 0) {
                         withContext(Dispatchers.Main) {
                             if (requestId == inventoryRequestId && requestSteamId == steamId) {
-                                statsView.text = "正在查询价格 ${index + 1}/${unique.size}…"
+                                // 这里是按卡牌种类查价，同名卡只查一次；
+                                // 与下方「已选 n 张」的实体张数不是同一个口径，
+                                // 因此标清「种」，避免看成对不上的数字。
+                                statsView.text = "正在查询价格 ${index + 1}/${unique.size} 种…"
                             }
                         }
                     }
@@ -1208,16 +1211,23 @@ class MainActivity : AppCompatActivity() {
     private fun updateSelectionSummary() {
         val selected = allItems.filter { it.selected }
         var sum = 0.0
+        var priced = 0
         selected.forEach { item ->
             val mode = modeFor(item)
             if (item.customBuyerCents != null) {
                 sum += effectiveReceiveCents(item, 0) / 100.0 * item.amount
+                priced++
             } else if (item.lowestCents >= 0 && mode >= 0) {
                 sum += receiveCents(item, mode) / 100.0 * item.amount
+                priced++
             }
         }
         selectionSummary.text = "已选 ${selected.size} 张"
-        selectionEstimate.text = "预计到手 ¥%.2f".format(sum)
+        selectionEstimate.text = if (priced < selected.size) {
+            "价格查询中…"
+        } else {
+            "预计到手 ¥%.2f".format(sum)
+        }
     }
 
     // ---------- 详情 ----------
@@ -1358,6 +1368,7 @@ class MainActivity : AppCompatActivity() {
             var ok = 0
             var fail = 0
             var skip = 0
+            var rateLimited = false
             fun appendLog(text: String) {
                 logView.append("$text\n")
             }
@@ -1378,10 +1389,17 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     receiveCents(item, mode)
                 }
-                repeat(item.amount.coerceAtLeast(1)) { index ->
+                // 用 for 而不是 repeat：repeat 是 inline 函数，
+                // 其 lambda 内不允许 break，而限流中止需要跳出本张卡的多张挂单。
+                for (index in 0 until item.amount.coerceAtLeast(1)) {
                     try {
                         val result = withContext(Dispatchers.IO) {
-                            currentApi.sellItem(sessionId, item.assetId, receive)
+                            // 首张卡最多试 2 次以判断账号是否被限流；
+                            // 一旦确认限流，后续每张只发一次——重试也只是白等。
+                            currentApi.sellItem(
+                                sessionId, item.assetId, receive,
+                                maxAttempts = if (rateLimited) 1 else 2
+                            )
                         }
                         if (result.optBoolean("success")) {
                             ok++
@@ -1393,6 +1411,9 @@ class MainActivity : AppCompatActivity() {
                             pendingAssetIds.add(item.assetId)
                             savePendingAssets()
                             applyFilter()
+                            Diagnostics.log(
+                                "上架成功 · ${item.name} · 实收 ${receive} 分"
+                            )
                             val tail = result.optString("message").takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
                             withContext(Dispatchers.Main) {
                                 appendLog("✓ ${item.name}${if (item.amount > 1) " (${index + 1}/${item.amount})" else ""} · 买家付 ¥%.2f$tail".format(buyerPaysCents(receive.toInt()) / 100.0))
@@ -1400,9 +1421,16 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             fail++
                             item.sellState = SellState.FAILED
+                            val msg = result.optString("message", "上架失败")
+                            Diagnostics.log("上架失败 · ${item.name} · $msg")
                             withContext(Dispatchers.Main) {
-                                appendLog("✕ ${item.name} · ${result.optString("message", "上架失败")}")
+                                appendLog("✕ ${item.name} · $msg")
                                 applyFilter()
+                            }
+                            // 记录账号已被限流：后续卡只需发一次，重试也必然失败。
+                            // 这里不向用户展示，属于内部调度细节。
+                            if (result.optBoolean("rateLimited")) {
+                                rateLimited = true
                             }
                         }
                     } catch (e: Exception) {
@@ -1419,13 +1447,15 @@ class MainActivity : AppCompatActivity() {
                         progress.progress = doneUnits
                         counts.text = "成功 $ok · 失败 $fail · 跳过 $skip · 进度 $doneUnits/$totalUnits"
                     }
-                    delay(1800)
+                    // 正常节奏 4 秒一张，降低触发限流的概率；
+                    // 已限流时每张只发一次，等待就没必要拉长，缩短到 1.5 秒，
+                    // 让用户尽快看完结果而不是逐张空等。
+                    delay(if (rateLimited) 1500L else 4000L)
                 }
             }
             withContext(Dispatchers.Main) {
-                title.text = "上架完成"
+                title.text = if (rateLimited) "上架结束（账号被限流）" else "上架完成"
                 counts.text = "成功 $ok · 失败 $fail · 跳过 $skip"
-                appendLog("—— 批量上架流程结束 ——")
             }
 
             if (autoConfirmSwitch.isChecked) {
@@ -1476,7 +1506,9 @@ class MainActivity : AppCompatActivity() {
                         withContext(Dispatchers.Main) { appendLog("自动确认出错：${e.message}") }
                     }
                 }
-            } else {
+            } else if (ok > 0) {
+                // 只有确实挂上去过才提示确认；全部失败时没有待确认的挂单，
+                // 再让用户去 Steam App 点确认只会白跑一趟。
                 withContext(Dispatchers.Main) { appendLog("请打开 Steam App → 确认，完成挂单确认") }
             }
             if (ok > 0) refreshInventory(silent = true)

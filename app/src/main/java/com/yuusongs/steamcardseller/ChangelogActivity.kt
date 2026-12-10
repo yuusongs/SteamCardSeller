@@ -24,6 +24,20 @@ class ChangelogActivity : AppCompatActivity() {
 
         private val releases = listOf(
             Release(
+                version = "1.0.6-beta1",
+                date = "2026-12-10",
+                groups = listOf(
+                    Group("调整", listOf(
+                        "上架失败后的重试间隔缩短到数秒，不再逐张长时间等待",
+                        "同一批内确认被限流后，后续卡不再重复重试",
+                        "上架过程中的提示只保留必要信息",
+                        "全部失败时不再提示去 Steam App 确认",
+                        "价格查询期间的选中文案统一显示「价格查询中…」，不再显示估算金额",
+                        "价格查询进度标明按「种」计数，与卡牌张数区分"
+                    ))
+                )
+            ),
+            Release(
                 version = "1.0.5",
                 date = "2026-12-10",
                 groups = listOf(

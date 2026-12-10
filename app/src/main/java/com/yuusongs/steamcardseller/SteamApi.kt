@@ -116,7 +116,12 @@ class SteamApi(private val cookies: String) {
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
 
-    private data class HttpRes(val code: Int, val body: String)
+    private data class HttpRes(
+        val code: Int,
+        val body: String,
+        /** 429 时 Steam 通过 Retry-After 头给出的建议等待秒数；没有该头时为 null。 */
+        val retryAfterSec: Long? = null
+    )
 
     private fun getRaw(url: String, referer: String? = null, withCookie: Boolean = true): HttpRes {
         val b = Request.Builder().url(url)
@@ -139,7 +144,11 @@ class SteamApi(private val cookies: String) {
             .post(body)
             .build()
         client.newCall(req).execute().use { resp ->
-            return HttpRes(resp.code, resp.body?.string() ?: "")
+            return HttpRes(
+                resp.code,
+                resp.body?.string() ?: "",
+                resp.header("Retry-After")?.trim()?.toLongOrNull()
+            )
         }
     }
 
@@ -467,7 +476,20 @@ class SteamApi(private val cookies: String) {
      * 注意 Steam 的 price 参数是**卖家实收**，不含手续费；
      * 买家实际支付 = 实收 + 5% 平台费 + 10% 发行商费（各最低 1 分）。
      */
-    fun sellItem(sessionId: String, assetId: String, priceCents: Long): JSONObject {
+    /**
+     * 上架单张卡。
+     *
+     * @param maxAttempts 限流时的最多尝试次数。
+     *   首张卡用 3 次以判断账号是否被限流；一旦确认限流，
+     *   后续卡传 1，即只发一次不重试——此时重试只会让每张卡都白等
+     *   一到两分钟，而结果几乎注定还是 429。
+     */
+    fun sellItem(
+        sessionId: String,
+        assetId: String,
+        priceCents: Long,
+        maxAttempts: Int = 2
+    ): JSONObject {
         val body = FormBody.Builder()
             .add("sessionid", sessionId)
             .add("appid", "753")
@@ -477,11 +499,16 @@ class SteamApi(private val cookies: String) {
             .add("price", priceCents.toString())
             .build()
 
-        // Steam 对上架接口也会限流，遇到 429 退避后重试，避免整批挂单中途失败。
+        // 上架接口的限流退避。
+        // 结论来自实测：账号被 Steam 限流后，几分钟内的重试几乎必失败，
+        // 拉长等待只是让用户干等，并不能改变结果。
+        // 因此这里只用 3/6 秒的短退避——够用于过滤偶发抖动，
+        // 又不至于让一次失败拖住整批；是否真的被限流交给上层按结果判断。
         var res: HttpRes? = null
         var rateAttempts = 0
-        var rateWaited = 0
-        for (attempt in 1..3) {
+        var rateWaited = 0L
+        val delays = longArrayOf(3, 6)
+        for (attempt in 1..maxAttempts.coerceIn(1, 2)) {
             val r = postRaw(
                 "https://steamcommunity.com/market/sellitem/",
                 body,
@@ -489,8 +516,12 @@ class SteamApi(private val cookies: String) {
             )
             if (r.code == 429) {
                 rateAttempts++
-                rateWaited += attempt * 3
-                Thread.sleep((attempt * 3) * 1000L)
+                // 服务端给了 Retry-After 就听它的，但同样压在上限内，
+                // 避免个别响应把单张卡卡住数分钟。
+                val wait = (r.retryAfterSec ?: delays[(attempt - 1).coerceAtMost(delays.size - 1)])
+                    .coerceIn(2L, 10L)
+                rateWaited += wait
+                Thread.sleep(wait * 1000L)
                 continue
             }
             res = r
@@ -500,13 +531,16 @@ class SteamApi(private val cookies: String) {
             Diagnostics.logRateLimit(
                 endpoint = "上架卡牌",
                 attempts = rateAttempts,
-                waitedSec = rateWaited,
+                waitedSec = rateWaited.toInt(),
                 recovered = res != null
             )
         }
         val finalRes = res ?: return JSONObject()
             .put("success", false)
-            .put("message", "Steam 限流（HTTP 429），请稍后重试")
+            .put("rateLimited", true)
+            .put("message", "Steam 限流（HTTP 429），请稍后再试")
+
+
 
         val t = finalRes.body.trim()
         if (!t.startsWith("{")) {
