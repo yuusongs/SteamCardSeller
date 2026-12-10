@@ -6,15 +6,18 @@
 
 | 版本 | versionCode | 状态 | 说明 |
 |---|---|---|---|
-| **v1.0.6-beta 3** | 9 | **预发布（最新）** | 操作日志、库存缓存、走势图重做、登录页调整 |
-| v1.0.5 | 6 | 稳定版（Latest） | 修复闪退，移除 SteamID 显示 |
+| **v1.0.6** | 10 | **正式版（Latest）** | 操作日志、库存缓存、走势图重做、登录页调整 |
+| v1.0.6-beta 3 | 9 | 预发布 | 同 v1.0.6 内容 |
+| v1.0.5 | 6 | 稳定版（历史） | 修复闪退，移除 SteamID 显示 |
 | v1.0.4 | 5 | **已删除** | 打开即闪退，Release 已下线 |
 | v1.0.3 | 4 | 历史 | 定价规则修正 |
 
 - **tag 命名不含空格**（git 限制）：`v1.0.6-beta3`，但显示名与 versionName 是 `1.0.6-beta 3`
 - 最低支持 **Android 10（minSdk 29）**：更低版本写下载目录需存储权限，与「不申请权限」的设计冲突
 
-## v1.0.6-beta 3 改动（2026-12-10）
+## v1.0.6 改动（2026-12-10）
+
+内容与 beta 3 相同，beta 阶段已验证完成，转为正式版发布。
 
 ### 新增
 
@@ -90,8 +93,8 @@
 - GitHub：https://github.com/yuusongs/SteamCardSeller
 - 签名证书 SHA-256：`e975b7cd8044f5020410b0f0f16d1fc3c1587c939fc9ea0c7c35fe2bde1cd26b`
 - 发布权限：仅 `INTERNET`，无任何存储权限
-- 最新预发布：`v1.0.6-beta3`（显示名 `v1.0.6-beta 3`，versionCode 9）
-- 稳定版：`v1.0.5`（versionCode 6）
+- 最新正式版：`v1.0.6`（versionCode 10）
+- 上一版：`v1.0.5`（versionCode 6）
 - 构建参数：**必须加** `-Pandroid.aapt2FromMavenOverride=/workspace/buildenv/android-sdk/build-tools/34.0.0/aapt2`
 
 ## 本地路径

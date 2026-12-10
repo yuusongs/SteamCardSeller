@@ -35,6 +35,9 @@ ALLOWED = [
     "accountName = accountName,",
     "putString(\"accountName\"",
     "remove(\"accountName\")",
+    # 登记到脱敏器：账号名是「要被抹掉的值」，不是拿来当昵称显示。
+    # 这一处必须保留，缺了它账号名反而会以明文落进诊断日志。
+    "values.add(accountName)",
     "result.accountName",
     "expectedAccount.ifBlank { result.accountName }",
     "account.nickname.trim() == account.accountName.trim()",
