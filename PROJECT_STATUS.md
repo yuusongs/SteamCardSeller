@@ -1,8 +1,64 @@
 # SteamCardSeller 项目交接文档
 
-更新时间：2026-12-09
+更新时间：2026-12-10
 
-## v1.0.3 已发布（2026-12-09）
+## 版本状态总览
+
+| 版本 | versionCode | 状态 | 说明 |
+|---|---|---|---|
+| **v1.0.6-beta 3** | 9 | **预发布（最新）** | 操作日志、库存缓存、走势图重做、登录页调整 |
+| v1.0.5 | 6 | 稳定版（Latest） | 修复闪退，移除 SteamID 显示 |
+| v1.0.4 | 5 | **已删除** | 打开即闪退，Release 已下线 |
+| v1.0.3 | 4 | 历史 | 定价规则修正 |
+
+- **tag 命名不含空格**（git 限制）：`v1.0.6-beta3`，但显示名与 versionName 是 `1.0.6-beta 3`
+- 最低支持 **Android 10（minSdk 29）**：更低版本写下载目录需存储权限，与「不申请权限」的设计冲突
+
+## v1.0.6-beta 3 改动（2026-12-10）
+
+### 新增
+
+- **操作日志**：`点击 · xxx`、`界面 · 切换到 xxx`、`系统返回键 · 添加流程=true/false`。
+  此前只记网络错误，页面跳转与用户操作全无痕迹，返回栈出问题只能靠猜代码。
+- **库存缓存**（`InventoryCache.kt`）：冷启动先铺上次列表再刷新，解决空白数秒。
+  按账号分文件存 `filesDir/inventory-<steamId>.json`。
+- **走势图四档**：近一周/近一月/近一年/总览；周月到小时（`2026/11/26 4时`），年与总览到日（`2026/7/6`）。
+  时间解析见 `parseSteamDate()`，Steam 原始格式是 `12月 10 2026 17: +0`。
+- **走势图配色对齐 Steam**（依据 `js/7dDtq3s3.js`）：价格线 `green-7` 线宽 1.5、渐变 50%→0、
+  成交量柱 `blue-9` 竖向渐变、左轴绿字右轴蓝字。
+- **诊断异常摘要**：报告顶部汇总失败/崩溃/限流行，按 `[MM-dd HH:mm:ss]` 真正按时间倒序。
+
+### 调整
+
+- **登录页默认账号密码**，扫码改为点选。`resetToPasswordLogin()` 在 `showLogin()` 里调用。
+- 二维码静区压到 1 个模块（`EncodeHintType.MARGIN`），尺寸 230→248dp。
+- 导出改为保存到 `下载/SteamCardSeller诊断日志/`，经 MediaStore 写入，不弹分享面板。
+- **启动即记录**（含启动崩溃），不再等隐私条款同意；崩溃或登录首次失败自动导出一份。
+- 日志保留 24 小时，仅应用运行且写日志时清理。
+
+### 修复
+
+- 登录页返回会退出应用 → 改为新起 MainActivity 实例承载登录页，`finish()` 后回到切换账号页
+- 上架失败卡仍勾选 → 取价失败自动 `selected = false`，总价判断改为「是否还有卡在等价格」
+- 切换账号卡顿 → `CookieManager.removeAllCookies` 是同步 IO，挪到 `Dispatchers.IO`
+- 返回箭头方向错 → `ic_arrow_back` 左向箭头，并从 5 个页面移除遗留的 `android:rotation="180"`
+- 弹窗圆角外露灰块 → sheet 的 `windowBackground`/`colorBackground`/`backgroundTint` 置空
+
+### 关于「切换账号 → 添加账号」的返回栈（踩坑记录）
+
+这是本项目最难缠的一处，前三次尝试全部失败，供后来者避坑：
+
+1. **不能只是 `setResult` 不 `finish`**：`setResult` 只写返回值，`onActivityResult` 永不触发，
+   用户看到的是「点了没反应」。
+2. **不能用 `REORDER_TO_FRONT`**：它把已有 MainActivity 重排到栈顶，栈里出现两份 MainActivity，
+   按返回直接滑出应用。
+3. **正确做法**：`AccountSwitchActivity` 不 finish，用普通 `startActivity` 新起一个 MainActivity 实例
+   （带 `EXTRA_START_ADD`），它只负责登录界面；取消时 `finish()` 掉这个实例，
+   栈下的切换账号页自然回到前台，而原 MainActivity 实例未被销毁，价格与勾选状态保留。
+
+---
+
+## v1.0.3（2026-12-09）
 
 用户实测反馈的 5 个问题：
 
@@ -30,13 +86,13 @@
 
 ## 当前版本
 
-- 版本：v1.0.3（versionCode 4），正式签名发布
-- 包名：`com.yuusongs.steamcardseller`（**已从 `com.example.steamcardseller` 改名**）
+- 包名：`com.yuusongs.steamcardseller`（已从 `com.example.steamcardseller` 改名）
 - GitHub：https://github.com/yuusongs/SteamCardSeller
-- Release：https://github.com/yuusongs/SteamCardSeller/releases/tag/v1.0.3
-- 历史版本：v1.0.2、v1.0.1、v1.0.0，同一签名密钥，可覆盖升级
-- 发布 APK：`/workspace/SteamCardSeller-v1.0.3-release.apk`（SHA-256 `0e84f9ed...7916d`）
-- 手机下载目录副本：`/storage/emulated/0/Download/SteamCardSeller-v1.0.3-release.apk`
+- 签名证书 SHA-256：`e975b7cd8044f5020410b0f0f16d1fc3c1587c939fc9ea0c7c35fe2bde1cd26b`
+- 发布权限：仅 `INTERNET`，无任何存储权限
+- 最新预发布：`v1.0.6-beta3`（显示名 `v1.0.6-beta 3`，versionCode 9）
+- 稳定版：`v1.0.5`（versionCode 6）
+- 构建参数：**必须加** `-Pandroid.aapt2FromMavenOverride=/workspace/buildenv/android-sdk/build-tools/34.0.0/aapt2`
 
 ## 本地路径
 
