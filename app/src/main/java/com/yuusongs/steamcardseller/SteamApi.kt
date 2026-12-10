@@ -28,8 +28,36 @@ data class CardItem(
     var volume24h: Int = -1,
     var selected: Boolean = true,
     /** 单卡自定义买家挂出价（分）；null 表示跟随普通卡/闪卡自动定价策略 */
-    var customBuyerCents: Long? = null
+    var customBuyerCents: Long? = null,
+    /**
+     * 价格查询失败的原因。空串表示查询成功或尚未查询。
+     *
+     * 这几种情况原先都被统一写成「价格获取中…」，用户分不清是网络问题还是
+     * 这张卡真的没有报价，也无法判断要不要重试。
+     */
+    var priceError: String = "",
+
+    /**
+     * 本轮上架的结果标记。
+     *
+     * 上架成功后，Steam 侧还需要确认才真正成交；在确认之前物品仍留在库存里，
+     * 刷新库存时它会再次出现。若不留标记，用户看到的就是「上架了 22 张，
+     * 列表还是 28 张」，也分不清哪些已经处理过、哪张是新掉落的。
+     */
+    var sellState: SellState = SellState.NONE
 )
+
+/** 上架结果标记，用于排序与列表标识。 */
+enum class SellState {
+    /** 未处理：新掉落的卡，或因没取到价格等原因被跳过的卡 */
+    NONE,
+
+    /** 上架成功，但还没确认（Steam 侧仍显示在库存中） */
+    PENDING,
+
+    /** 上架失败 */
+    FAILED
+}
 
 data class PriceInfo(val lowest: Long?, val median: Long?, val volume: Int)
 
@@ -188,16 +216,28 @@ class SteamApi(private val cookies: String) {
 
             var res: HttpRes? = null
             // 遇到 HTTP 429（Steam 限流，响应体常为 null）自动退避重试最多 3 次
+            var rateAttempts = 0
+            var rateWaited = 0
             for (attempt in 1..3) {
                 val r = getRaw(url, referer = referer, withCookie = true)
                 if (r.code == 429) {
                     val waitSec = attempt * 3
+                    rateAttempts++
+                    rateWaited += waitSec
                     onProgress("触发 Steam 频率限制，${waitSec} 秒后自动重试（$attempt/3）…")
                     Thread.sleep(waitSec * 1000L)
                     continue
                 }
                 res = r
                 break
+            }
+            if (rateAttempts > 0) {
+                Diagnostics.logRateLimit(
+                    endpoint = "拉取库存",
+                    attempts = rateAttempts,
+                    waitedSec = rateWaited,
+                    recovered = res != null
+                )
             }
             val finalRes = res ?: throw IllegalStateException(
                 "Steam 限制了当前网络的库存请求（HTTP 429），请切换代理节点或等待 1 分钟后再试"
@@ -330,16 +370,46 @@ class SteamApi(private val cookies: String) {
     }
 
     /** 查当前最低挂单价、中位价与 24h 销量（currency=23 人民币） */
+    /**
+     * 查询单张卡的价格概况。
+     *
+     * 返回 null 的成因有四种：HTTP 状态非 200、响应不是 JSON、success=false、
+     * 以及网络异常。这几种对用户意味着完全不同的处理方式
+     * （限流等一会儿就好、真的没这个价格则不必重试），
+     * 因此失败原因通过 lastPriceError 带出，供调用方记录与决策。
+     */
+    var lastPriceError: String = ""
+
     fun fetchPrice(hashName: String): PriceInfo? {
+        lastPriceError = ""
         val url = "https://steamcommunity.com/market/priceoverview/" +
                 "?country=CN&currency=23&appid=753&market_hash_name=" +
                 URLEncoder.encode(hashName, "UTF-8")
-        val res = getRaw(url, referer = "https://steamcommunity.com/market/", withCookie = false)
-        if (res.code != 200) return null
+        val res = try {
+            getRaw(url, referer = "https://steamcommunity.com/market/", withCookie = false)
+        } catch (e: Exception) {
+            lastPriceError = "网络异常 ${e.javaClass.simpleName}: ${e.message}"
+            return null
+        }
+        if (res.code != 200) {
+            lastPriceError = "HTTP ${res.code}"
+            return null
+        }
         val t = res.body.trim()
-        if (!t.startsWith("{")) return null
-        val json = JSONObject(t)
-        if (!json.optBoolean("success")) return null
+        if (!t.startsWith("{")) {
+            lastPriceError = "响应非 JSON（长度 ${t.length}）"
+            return null
+        }
+        val json = try {
+            JSONObject(t)
+        } catch (e: Exception) {
+            lastPriceError = "JSON 解析失败"
+            return null
+        }
+        if (!json.optBoolean("success")) {
+            lastPriceError = "success=false"
+            return null
+        }
         return PriceInfo(
             lowest = parsePrice(json.optString("lowest_price")),
             median = parsePrice(json.optString("median_price")),
@@ -409,6 +479,8 @@ class SteamApi(private val cookies: String) {
 
         // Steam 对上架接口也会限流，遇到 429 退避后重试，避免整批挂单中途失败。
         var res: HttpRes? = null
+        var rateAttempts = 0
+        var rateWaited = 0
         for (attempt in 1..3) {
             val r = postRaw(
                 "https://steamcommunity.com/market/sellitem/",
@@ -416,11 +488,21 @@ class SteamApi(private val cookies: String) {
                 "https://steamcommunity.com/market/"
             )
             if (r.code == 429) {
+                rateAttempts++
+                rateWaited += attempt * 3
                 Thread.sleep((attempt * 3) * 1000L)
                 continue
             }
             res = r
             break
+        }
+        if (rateAttempts > 0) {
+            Diagnostics.logRateLimit(
+                endpoint = "上架卡牌",
+                attempts = rateAttempts,
+                waitedSec = rateWaited,
+                recovered = res != null
+            )
         }
         val finalRes = res ?: return JSONObject()
             .put("success", false)

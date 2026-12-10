@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.Button
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import java.io.File
@@ -58,6 +59,60 @@ class DiagnosticsActivity : AppCompatActivity() {
             toast("暂无可导出的诊断记录")
             return
         }
+        // 导出前必须先让用户知道报告里有什么。
+        // 只把提示写在文件头部是不够的：用户分享出去时看到的是转发界面，
+        // 不打开文件就永远看不到那行字，等于没告知。
+        // 用自定义视图而非 setMessage：默认消息区的内边距与行距在各系统差异大，
+        // 深色面板下容易贴边，自己排更可控。
+        val content = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(22), dp(20), dp(22), dp(8))
+        }
+        content.addView(android.widget.TextView(this).apply {
+            text = "导出前请确认"
+            setTextColor(getColor(R.color.text))
+            textSize = 17f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        })
+        content.addView(android.widget.TextView(this).apply {
+            text = "这份报告除运行记录外，还包含："
+            setTextColor(getColor(R.color.text_sub))
+            textSize = 13f
+            setPadding(0, dp(16), 0, 0)
+        })
+        content.addView(android.widget.TextView(this).apply {
+            text = "· 设备型号与厂商（如 Xiaomi 23127PN0CC）\n" +
+                "· 安卓系统版本、CPU 架构\n" +
+                "· 应用与 WebView 内核版本"
+            setTextColor(getColor(R.color.text_sub))
+            textSize = 13f
+            setLineSpacing(dp(4).toFloat(), 1f)
+            setPadding(0, dp(10), 0, 0)
+        })
+        content.addView(android.widget.TextView(this).apply {
+            text = "其中不含设备标识符、手机号、IP、已安装应用列表。\n" +
+                "账号凭据、令牌密钥、卡牌名称也已在写入前脱敏。"
+            setTextColor(getColor(R.color.text_sub))
+            textSize = 13f
+            setLineSpacing(dp(4).toFloat(), 1f)
+            setPadding(0, dp(12), 0, 0)
+        })
+        content.addView(android.widget.TextView(this).apply {
+            text = "如果要把报告发给别人或公开发布，请自行斟酌。"
+            setTextColor(getColor(R.color.gold))
+            textSize = 13f
+            setLineSpacing(dp(4).toFloat(), 1f)
+            setPadding(0, dp(12), 0, 0)
+        })
+
+        AlertDialog.Builder(this, R.style.DarkDialog)
+            .setView(content)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("继续导出") { _, _ -> doExport(files) }
+            .show()
+    }
+
+    private fun doExport(files: List<File>) {
         val target = File(cacheDir, "SteamCardSeller-diagnostics.txt")
         if (!Diagnostics.export(this, target)) {
             toast("导出失败")
@@ -73,7 +128,12 @@ class DiagnosticsActivity : AppCompatActivity() {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, "Steam 卖卡助手 诊断报告")
             putExtra(Intent.EXTRA_STREAM, shareUri)
-            putExtra(Intent.EXTRA_TEXT, "诊断报告已做脱敏处理，不含账号凭据信息。")
+            // 原先是「已做脱敏处理，不含账号凭据信息」，容易被理解成完全没有个人信息，
+            // 与报告实际包含设备环境信息不符，改为如实描述。
+            putExtra(
+                Intent.EXTRA_TEXT,
+                "诊断报告：账号凭据已脱敏，但包含设备型号与系统版本等环境信息。"
+            )
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         try {
@@ -82,6 +142,8 @@ class DiagnosticsActivity : AppCompatActivity() {
             toast("未找到可分享的应用")
         }
     }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun toast(message: String) {
         android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()

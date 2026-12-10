@@ -67,8 +67,8 @@ class AccountSwitchActivity : AppCompatActivity() {
 
         val avatar = ImageView(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
-            setBackgroundResource(R.drawable.bg_avatar_ring)
-            setPadding(dp(2), dp(2), dp(2), dp(2))
+            setBackgroundResource(R.drawable.bg_avatar_rounded_medium)
+            clipToOutline = true
             scaleType = ImageView.ScaleType.CENTER_CROP
             setImageResource(R.drawable.ic_avatar_placeholder)
         }

@@ -8,7 +8,7 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 
 /**
- * 关于页：开源许可、诊断报告、隐私条款与开源仓库。
+ * 关于页：更新日志、隐私条款、开源许可与开源仓库。
  *
  * 这里不再放功能介绍——会下载这个应用的人已经知道它是干什么的。
  * 「检查更新」也移除了：GitHub 未认证接口每个 IP 每小时只有 60 次请求，
@@ -16,13 +16,9 @@ import androidx.appcompat.app.AppCompatActivity
  */
 class AboutActivity : AppCompatActivity() {
 
-    private lateinit var licensesBody: View
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_about)
-
-        licensesBody = findViewById(R.id.aboutLicensesBody)
 
         findViewById<View>(R.id.aboutBack).setOnClickListener { finish() }
         findViewById<TextView>(R.id.aboutVersion).text = "Version ${BuildConfig.VERSION_NAME}"
@@ -31,15 +27,11 @@ class AboutActivity : AppCompatActivity() {
         findViewById<View>(R.id.aboutChangelog).setOnClickListener {
             startActivity(Intent(this, ChangelogActivity::class.java))
         }
-        findViewById<View>(R.id.aboutDiagnostics).setOnClickListener {
-            startActivity(Intent(this, DiagnosticsActivity::class.java))
-        }
         findViewById<View>(R.id.aboutPrivacy).setOnClickListener {
             startActivity(Intent(this, PrivacyActivity::class.java))
         }
         findViewById<View>(R.id.aboutLicenses).setOnClickListener {
-            licensesBody.visibility =
-                if (licensesBody.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            startActivity(Intent(this, LicensesActivity::class.java))
         }
         findViewById<TextView>(R.id.aboutRepo).setOnClickListener {
             startActivity(

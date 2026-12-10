@@ -12,7 +12,12 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -94,6 +99,39 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var adapter: CardAdapter
     private val allItems = mutableListOf<CardItem>()
+
+    /**
+     * 已上架、尚未确认的资产：assetId 集合，持久化到本机。
+     *
+     * 之所以要落盘而不只放内存：上架与确认之间可能隔着很长的等待，
+     * 期间应用被杀、设备重启都会让内存标记丢失，用户就再也看不到哪些还没确认。
+     *
+     * 维护规则：
+     * - 上架成功 → 加入集合；
+     * - 刷新后该资产已不在库存 → 说明挂单成交或已被移除，从集合剔除；
+     * - 上架失败不记录，列表恢复成未上架的样子。
+     */
+    private val pendingAssetIds = mutableSetOf<String>()
+
+    private lateinit var swipeRefresh: androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+
+    private fun pendingPrefs() = getSharedPreferences("pending_assets", MODE_PRIVATE)
+
+    private fun loadPendingAssets(steamId: String) {
+        pendingAssetIds.clear()
+        if (steamId.isBlank()) return
+        pendingPrefs().getStringSet(keyFor(steamId), emptySet())
+            ?.let { pendingAssetIds.addAll(it) }
+    }
+
+    private fun savePendingAssets() {
+        if (steamId.isBlank()) return
+        pendingPrefs().edit()
+            .putStringSet(keyFor(steamId), pendingAssetIds.toSet())
+            .apply()
+    }
+
+    private fun keyFor(steamId: String) = "pending_$steamId"
     private var api: SteamApi? = null
     private var steamId = ""
     private var sessionId = ""
@@ -153,14 +191,19 @@ class MainActivity : AppCompatActivity() {
             mutableListOf(),
             onItemClick = { showCardDetail(it) },
             onSelectionChanged = { updateSelectionSummary() },
-            modeProvider = { modeFor(it) }
+            modeProvider = { modeFor(it) },
+            onRetryPrice = { retryCardPrice(it) }
         )
+        swipeRefresh = findViewById(R.id.swipeRefresh)
         cardList.layoutManager = LinearLayoutManager(this)
         cardList.adapter = adapter
 
         PrivacyNotice.show(this) {
             // 用户同意隐私条款后才开始记录诊断日志
             Diagnostics.onPrivacyAccepted(this)
+            // 设备环境快照只写一次（含 WebView 内核版本），
+            // 老版本 WebView 是网页登录失败的常见根因，排障时需要先看这一行。
+            Diagnostics.logDeviceSnapshot(webViewVersionName())
             restoreSession()
         }
     }
@@ -239,6 +282,7 @@ class MainActivity : AppCompatActivity() {
         cookies = account.cookies
         refreshToken = account.refreshToken
         accountName = account.accountName
+        loadPendingAssets(account.steamId)
         // 双保险：加载账号时若昵称恰好等于账户名，说明是旧版本写入的脏数据，
         // 直接丢弃，等联网抓取真实社区昵称后回填。
         currentAccount = if (
@@ -468,6 +512,13 @@ class MainActivity : AppCompatActivity() {
         fallbackWebBtn.setOnClickListener { showWebLogin() }
 
         refreshBtn.setOnClickListener { refreshInventory() }
+
+        // 下拉刷新：此前提示文字已经承诺「下拉或点击右上角刷新库存」，
+        // 但实际只实现了按钮，用户下拉没有反应。
+        swipeRefresh.setColorSchemeColors(ContextCompat.getColor(this, R.color.accent))
+        swipeRefresh.setProgressBackgroundColorSchemeColor(ContextCompat.getColor(this, R.color.surface_elevated))
+        swipeRefresh.setDistanceToTriggerSync(160)
+        swipeRefresh.setOnRefreshListener { refreshInventory() }
         filterAll.setOnClickListener { setFilter(0) }
         filterNormal.setOnClickListener { setFilter(1) }
         filterFoil.setOnClickListener { setFilter(2) }
@@ -616,12 +667,61 @@ class MainActivity : AppCompatActivity() {
         webView.visibility = View.VISIBLE
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
+        // 网页登录是一条独立的失败路径：加载失败、证书错误、渲染进程崩溃
+        // 都不会抛出 Java 异常，只能靠 WebViewClient 回调感知，必须逐项记录，
+        // 否则用户只会看到「登录没反应」，无从排查。
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 tryGrabCookies()
             }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                val host = request?.url?.host.orEmpty()
+                val desc = error?.description?.toString().orEmpty()
+                val code = error?.errorCode ?: -1
+                Diagnostics.log("网页登录加载失败 · $host · 错误码 $code · $desc")
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                val host = request?.url?.host.orEmpty()
+                val path = request?.url?.path.orEmpty()
+                val status = errorResponse?.statusCode ?: -1
+                // 只记主文档的 HTTP 错误，静态资源失败对登录影响有限，避免刷屏
+                if (request?.isForMainFrame == true) {
+                    Diagnostics.log("网页登录返回异常状态 · $host$path · HTTP $status")
+                }
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                Diagnostics.log(
+                    "网页登录渲染进程终止 · 崩溃=${detail?.didCrash() ?: false} · " +
+                        "优先级=${detail?.rendererPriorityAtExit() ?: -1}"
+                )
+                return false
+            }
         }
+        Diagnostics.log("网页登录开始 · WebView ${webViewVersionName()}")
         webView.loadUrl("https://steamcommunity.com/login/home/")
+    }
+
+    /** 读取 WebView 内核版本：老版本内核是网页登录失败的常见根因。 */
+    private fun webViewVersionName(): String = try {
+        val info = android.webkit.WebView.getCurrentWebViewPackage()
+        if (info == null) "unknown"
+        else "${info.packageName} ${info.versionName}"
+    } catch (e: Exception) {
+        "unknown"
     }
 
     private fun tryGrabCookies() {
@@ -767,7 +867,9 @@ class MainActivity : AppCompatActivity() {
             toast("Steam 返回了无法识别的账号信息，请重新登录")
             return
         }
+        Diagnostics.log("登录成功 · 方式=Steam 认证")
         steamId = tokens.steamId
+        loadPendingAssets(tokens.steamId)
         sessionId = tokens.sessionId
         cookies = tokens.cookies
         refreshToken = tokens.refreshToken
@@ -917,6 +1019,19 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 if (requestId != inventoryRequestId || requestSteamId != steamId) return@launch
+                // 以「仍在库存」判定是否待确认：
+                // 上架成功后物品要等 Steam 确认才真正移出库存，
+                // 因此集合里有、库存里也还有，就是「已上架但未确认」。
+                // 反过来，集合里有但库存里已没有，说明已确认成交或挂单被撤，从集合剔除。
+                val inventoryIds = cards.mapTo(HashSet()) { it.assetId }
+                val stale = pendingAssetIds.filterNot { it in inventoryIds }
+                if (stale.isNotEmpty()) {
+                    pendingAssetIds.removeAll(stale.toSet())
+                    savePendingAssets()
+                }
+                cards.forEach { card ->
+                    card.sellState = if (card.assetId in pendingAssetIds) SellState.PENDING else SellState.NONE
+                }
                 allItems.clear()
                 allItems.addAll(cards)
                 applyFilter()
@@ -925,9 +1040,15 @@ class MainActivity : AppCompatActivity() {
 
                 val unique = cards.map { it.hashName }.distinct()
                 val priceMap = HashMap<String, PriceInfo?>()
+                // 记录每个查询失败的名称与原因，供日志与「重新获取价格」使用
+                val failedPrices = LinkedHashMap<String, String>()
                 for ((index, name) in unique.withIndex()) {
                     if (requestId != inventoryRequestId || requestSteamId != steamId) return@launch
-                    priceMap[name] = withContext(Dispatchers.IO) { currentApi.fetchPrice(name) }
+                    val info = withContext(Dispatchers.IO) { currentApi.fetchPrice(name) }
+                    priceMap[name] = info
+                    if (info == null) {
+                        failedPrices[name] = currentApi.lastPriceError.ifBlank { "未知原因" }
+                    }
                     if (index % 5 == 0) {
                         withContext(Dispatchers.Main) {
                             if (requestId == inventoryRequestId && requestSteamId == steamId) {
@@ -943,6 +1064,23 @@ class MainActivity : AppCompatActivity() {
                     card.lowestCents = price?.lowest ?: -1
                     card.medianCents = price?.median ?: -1
                     card.volume24h = price?.volume ?: -1
+                    // 原因按名称回填，便于卡片上直接显示为什么拿不到价
+                    card.priceError = if (price == null) {
+                        failedPrices[card.hashName].orEmpty()
+                    } else {
+                        ""
+                    }
+                }
+                // 汇总写一条日志：价格查询失败往往是网络抖动或限流，
+                // 用户看到「跳过了几张」时，需要能查到当时到底失败在哪一步。
+                if (failedPrices.isNotEmpty()) {
+                    val detail = failedPrices.entries
+                        .take(8)
+                        .joinToString("；") { (name, reason) -> "$name → $reason" }
+                    val suffix = if (failedPrices.size > 8) "；…共 ${failedPrices.size} 项" else ""
+                    Diagnostics.log("价格查询失败 ${failedPrices.size}/${unique.size} · $detail$suffix")
+                } else {
+                    Diagnostics.log("价格查询完成 · ${unique.size} 项全部成功")
                 }
                 withContext(Dispatchers.Main) {
                     if (requestId == inventoryRequestId && requestSteamId == steamId) {
@@ -960,7 +1098,11 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } finally {
-                if (requestId == inventoryRequestId) refreshing = false
+                if (requestId == inventoryRequestId) {
+                    refreshing = false
+                    // 无论成功失败都要收掉圆环，否则下拉后一直转圈
+                    swipeRefresh.isRefreshing = false
+                }
             }
         }
     }
@@ -970,20 +1112,70 @@ class MainActivity : AppCompatActivity() {
         applyFilter()
     }
 
-    private fun applyFilter() {
-        adapter.items.clear()
-        adapter.items.addAll(
-            allItems.filter {
-                when (filterMode) {
-                    1 -> !it.isFoil
-                    2 -> it.isFoil
-                    else -> true
-                }
+    /**
+     * 单张重查价格。
+     *
+     * 批量查询时失败的原因多为网络抖动或 Steam 限流，属于暂时性问题。
+     * 原先一旦失败就永久停在「-1」，除非整页刷新否则无法恢复，
+     * 因此这里提供逐张重查，比重刷整页代价小得多。
+     */
+    private fun retryCardPrice(item: CardItem) {
+        val currentApi = api ?: return
+        item.priceError = ""
+        adapter.notifyDataSetChanged()
+        lifecycleScope.launch {
+            val info = withContext(Dispatchers.IO) { currentApi.fetchPrice(item.hashName) }
+            if (info == null) {
+                item.lowestCents = -1
+                item.medianCents = -1
+                item.volume24h = -1
+                item.priceError = currentApi.lastPriceError.ifBlank { "未知原因" }
+                Diagnostics.log("价格重查失败 · ${item.name} · ${item.priceError}")
+            } else {
+                item.lowestCents = info.lowest ?: -1
+                item.medianCents = info.median ?: -1
+                item.volume24h = info.volume
+                item.priceError = ""
+                Diagnostics.log("价格重查成功 · ${item.name}")
             }
-        )
+            adapter.notifyDataSetChanged()
+            updateSelectionSummary()
+        }
+    }
+
+    private fun applyFilter() {
+        // 以持久化的待确认集合为准回填：上架过程中列表可能已被重建，
+        // 只有按 assetId 记的集合能跨对象、跨进程存活。
+        allItems.forEach { item ->
+            if (item.assetId in pendingAssetIds) {
+                item.sellState = SellState.PENDING
+            } else if (item.sellState == SellState.PENDING) {
+                // 已不在待确认集合里，说明该资产的状态已经变化
+                item.sellState = SellState.NONE
+            }
+        }
+        val visible = allItems.filter {
+            when (filterMode) {
+                1 -> !it.isFoil
+                2 -> it.isFoil
+                else -> true
+            }
+        }
+        adapter.items.clear()
+        // 排序：已处理过的（待确认、失败）沉到后面，未处理的留在前面。
+        // 挂卡期间新掉落的卡因此不会被上架过的卡埋没。
+        // 同类之间保持原顺序，不按名称二次打乱。
+        adapter.items.addAll(visible.sortedBy { stateWeight(it.sellState) })
         adapter.notifyDataSetChanged()
         styleFilter()
         updateSelectionSummary()
+    }
+
+    /** 排序权重：未处理 0，待确认 1，失败 2。数值小的排前面。 */
+    private fun stateWeight(state: SellState): Int = when (state) {
+        SellState.NONE -> 0
+        SellState.PENDING -> 1
+        SellState.FAILED -> 2
     }
 
     private fun styleFilter() {
@@ -1140,6 +1332,7 @@ class MainActivity : AppCompatActivity() {
         }
         saveSecret()
         val totalUnits = targets.sumOf { it.amount.coerceAtLeast(1) }
+        Diagnostics.log("上架批次开始 · 卡种 ${targets.size} · 总张数 $totalUnits")
         val dialog = BottomSheetDialog(this, R.style.DarkBottomSheet)
         val view = layoutInflater.inflate(R.layout.sheet_sell_progress, null)
         dialog.setContentView(view)
@@ -1183,20 +1376,34 @@ class MainActivity : AppCompatActivity() {
                         }
                         if (result.optBoolean("success")) {
                             ok++
+                            // 挂单成功后 Steam 仍需确认，物品在确认前依旧留在库存里。
+                            // 标记为待确认，刷新后据此排到列表末尾并显示黄点。
+                            // 同时立刻写入记忆表：上架过程中可能已经触发过刷新，
+                            // 那时 allItems 已换新对象，只靠刷新时回捞会丢状态。
+                            item.sellState = SellState.PENDING
+                            pendingAssetIds.add(item.assetId)
+                            savePendingAssets()
+                            applyFilter()
                             val tail = result.optString("message").takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
                             withContext(Dispatchers.Main) {
                                 appendLog("✓ ${item.name}${if (item.amount > 1) " (${index + 1}/${item.amount})" else ""} · 买家付 ¥%.2f$tail".format(buyerPaysCents(receive.toInt()) / 100.0))
                             }
                         } else {
                             fail++
+                            item.sellState = SellState.FAILED
                             withContext(Dispatchers.Main) {
                                 appendLog("✕ ${item.name} · ${result.optString("message", "上架失败")}")
+                                applyFilter()
                             }
                         }
                     } catch (e: Exception) {
                         fail++
+                        item.sellState = SellState.FAILED
                         Diagnostics.logFailure("上架卡牌", e)
-                        withContext(Dispatchers.Main) { appendLog("✕ ${item.name} · ${e.message}") }
+                        withContext(Dispatchers.Main) {
+                            appendLog("✕ ${item.name} · ${e.message}")
+                            applyFilter()
+                        }
                     }
                     doneUnits++
                     withContext(Dispatchers.Main) {
@@ -1236,6 +1443,7 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
                         if (confirmations.isEmpty()) {
+                            Diagnostics.log("自动确认 · 待确认 0 条（尚未生成，或已被确认）")
                             withContext(Dispatchers.Main) { appendLog("没有需要确认的挂单") }
                         } else {
                             val success = withContext(Dispatchers.IO) {
@@ -1244,6 +1452,12 @@ class MainActivity : AppCompatActivity() {
                                     confirmations, timeOffsetSeconds = effectiveOffset
                                 )
                             }
+                            // 接口返回 false 时不会抛异常，只记录失败字样无法定位原因，
+                            // 因此把「待确认条数 + 服务端是否认可」一并写进日志。
+                            Diagnostics.log(
+                                "自动确认 · 待确认 ${confirmations.size} 条 · " +
+                                    if (success) "服务端已接受" else "服务端未接受（可能密钥不匹配或令牌已失效）"
+                            )
                             withContext(Dispatchers.Main) {
                                 appendLog(if (success) "已自动确认 ${confirmations.size} 条挂单" else "自动确认失败，请到 Steam App 手动确认")
                             }
@@ -1265,7 +1479,42 @@ class MainActivity : AppCompatActivity() {
         val view = layoutInflater.inflate(R.layout.sheet_confirm_help, null)
         sheet.setContentView(view)
         view.findViewById<View>(R.id.helpConfirmHelpClose).setOnClickListener { sheet.dismiss() }
+
+        // 教程默认收起：先在「简要说明 + 风险提示」这一屏让用户判断要不要继续
+        val tryToggle = view.findViewById<TextView>(R.id.helpConfirmTryToggle)
+        val tutorial = view.findViewById<View>(R.id.helpConfirmTutorial)
+        tryToggle.setOnClickListener {
+            val expanded = tutorial.visibility == View.VISIBLE
+            tutorial.visibility = if (expanded) View.GONE else View.VISIBLE
+            tryToggle.text = if (expanded) "仍想尝试？" else "收起教程"
+        }
+
         sheet.show()
+
+        // 手势分工，解决「滚到底后继续上划却把面板划走」的问题：
+        // 内容没滚到顶部时，面板不接管拖拽，手势全部交给 ScrollView；
+        // 只有当内容已经在顶部、用户继续往下拽，才允许面板跟随手指并关闭。
+        val scroll = findScrollView(view)
+        sheet.behavior?.isHideable = true
+        sheet.behavior?.skipCollapsed = true
+        if (scroll != null) {
+            sheet.behavior?.isDraggable = false
+            scroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+                sheet.behavior?.isDraggable = scrollY <= 0
+            }
+        }
+    }
+
+    /** 在视图树里找到第一个 ScrollView（目前只用于帮助面板的手势接管判断）。 */
+    private fun findScrollView(root: View): ScrollView? {
+        if (root is ScrollView) return root
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                val found = findScrollView(root.getChildAt(i))
+                if (found != null) return found
+            }
+        }
+        return null
     }
 
     private fun saveSecret() {

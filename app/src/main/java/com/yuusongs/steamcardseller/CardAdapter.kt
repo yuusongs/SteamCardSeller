@@ -13,7 +13,9 @@ class CardAdapter(
     val items: MutableList<CardItem>,
     val onItemClick: (CardItem) -> Unit = {},
     val onSelectionChanged: () -> Unit = {},
-    val modeProvider: (CardItem) -> Int = { 0 }
+    val modeProvider: (CardItem) -> Int = { 0 },
+    /** 单张重查价格。价格获取失败多是网络抖动或限流，逐张重试比整页刷新更省事。 */
+    val onRetryPrice: (CardItem) -> Unit = {}
 ) : RecyclerView.Adapter<CardAdapter.VH>() {
 
     class VH(v: View) : RecyclerView.ViewHolder(v) {
@@ -24,6 +26,8 @@ class CardAdapter(
         val price: TextView = v.findViewById(R.id.price)
         val receive: TextView = v.findViewById(R.id.receive)
         val foilBadge: TextView = v.findViewById(R.id.foilBadge)
+        val sellState: TextView = v.findViewById(R.id.sellState)
+        val retryPrice: TextView = v.findViewById(R.id.retryPrice)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
@@ -42,8 +46,30 @@ class CardAdapter(
         holder.name.text = if (item.amount > 1) "${item.name}  ×${item.amount}" else item.name
         holder.game.text = item.gameName
         holder.foilBadge.visibility = if (item.isFoil) View.VISIBLE else View.GONE
+
+        // 上架状态标识：待确认显示黄点，失败显示红字；未处理的卡不显示，
+        // 避免刚掉落的新卡被误认为处理过。
+        when (item.sellState) {
+            SellState.PENDING -> {
+                holder.sellState.visibility = View.VISIBLE
+                holder.sellState.text = "● 待确认"
+                holder.sellState.setTextColor(0xFFF0BE59.toInt())
+                holder.sellState.setBackgroundResource(R.drawable.bg_badge_pending)
+            }
+            SellState.FAILED -> {
+                holder.sellState.visibility = View.VISIBLE
+                holder.sellState.text = "失败"
+                holder.sellState.setTextColor(0xFFEF6461.toInt())
+                holder.sellState.setBackgroundResource(R.drawable.bg_badge_failed)
+            }
+            SellState.NONE -> {
+                holder.sellState.visibility = View.GONE
+            }
+        }
         holder.price.text = when {
-            item.lowestCents < 0 -> "价格获取中…"
+            item.lowestCents < 0 && item.priceError.isNotBlank() ->
+                "价格获取失败 · ${item.priceError}"
+            item.lowestCents < 0 -> "正在获取价格…"
             else -> {
                 val vol = if (item.volume24h >= 0) " · 24h ${item.volume24h} 件" else ""
                 "最低 ¥%.2f  中位 ¥%.2f%s".format(
@@ -52,6 +78,15 @@ class CardAdapter(
                     vol
                 )
             }
+        }
+
+        // 只有「查过且失败」才给重查入口；未开始查询时不需要
+        if (item.lowestCents < 0 && item.priceError.isNotBlank()) {
+            holder.retryPrice.visibility = View.VISIBLE
+            holder.retryPrice.setOnClickListener { onRetryPrice(item) }
+        } else {
+            holder.retryPrice.visibility = View.GONE
+            holder.retryPrice.setOnClickListener(null)
         }
 
         val mode = modeProvider(item)

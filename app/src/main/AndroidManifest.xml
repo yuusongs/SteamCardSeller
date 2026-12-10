@@ -38,6 +38,10 @@
             android:name=".PrivacyActivity"
             android:exported="false" />
 
+        <activity
+            android:name=".LicensesActivity"
+            android:exported="false" />
+
         <!-- 分享诊断报告：Android 7+ 禁止直接分享 file:// URI，必须走 FileProvider。 -->
         <provider
             android:name="androidx.core.content.FileProvider"

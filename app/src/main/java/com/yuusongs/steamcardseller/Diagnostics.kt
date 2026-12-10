@@ -1,6 +1,7 @@
 package com.yuusongs.steamcardseller
 
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import java.io.File
 import java.text.SimpleDateFormat
@@ -29,6 +30,9 @@ object Diagnostics {
     private const val PREFIX = "diag-"
     private const val SUFFIX = ".log"
     private const val RETENTION_MILLIS = 24L * 60L * 60L * 1000L
+
+    /** 失败日志保留的堆栈行数上限，避免日志被单个异常撑爆。 */
+    private const val MAX_STACK_LINES = 12
 
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "diagnostics-writer").apply { isDaemon = true }
@@ -99,7 +103,41 @@ object Diagnostics {
     /** 记录一个失败结果，不包含任何凭据或卡牌信息。 */
     fun logFailure(action: String, error: Throwable?) {
         val detail = error?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "未知错误"
-        log("$action 失败 · $detail")
+        val stack = error?.stackTrace
+            ?.take(MAX_STACK_LINES)
+            ?.joinToString("\n    at ") { frame -> frame.toString() }
+            .orEmpty()
+        if (stack.isBlank()) {
+            log("$action 失败 · $detail")
+        } else {
+            log("$action 失败 · $detail\n    at $stack")
+        }
+    }
+
+    /**
+     * 设备环境快照。只记录定位问题所必需、且无法识别到个人的字段。
+     *
+     * 明确不采集：设备 ID、Android ID、IMEI、序列号、MAC、手机号、
+     * 运营商、IP、已安装应用列表、通讯录、位置。机型名同一型号有数十万台，
+     * 配合上述排除项后不构成可识别个人的信息。
+     */
+    fun logDeviceSnapshot(webViewVersion: String? = null) {
+        if (!enabled.get() || !consented.get()) return
+        val sb = StringBuilder("设备环境 · ")
+        sb.append("${Build.MANUFACTURER} ${Build.MODEL}")
+        sb.append(" · Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
+        sb.append(" · ${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}")
+        sb.append(" · 应用 ${BuildConfig.VERSION_NAME}")
+        if (!webViewVersion.isNullOrBlank()) sb.append(" · WebView $webViewVersion")
+        log(sb.toString())
+    }
+
+    /** 记录一次限流事件的完整经过，便于区分「偶发」与「出口 IP 被限」。 */
+    fun logRateLimit(endpoint: String, attempts: Int, waitedSec: Int, recovered: Boolean) {
+        log(
+            "限流 · $endpoint · 重试 $attempts 次 · 累计等待 ${waitedSec}s · " +
+                if (recovered) "已恢复" else "最终放弃"
+        )
     }
 
     fun listFiles(context: Context): List<File> {
@@ -123,6 +161,10 @@ object Diagnostics {
                 writer.append("导出时间：${timeStamp()}\n")
                 writer.append("日志数量：${files.size}\n")
                 writer.append("说明：内容已做脱敏处理，不含账号、凭据与卡牌信息。\n")
+                // 设备型号本身不足以识别个人，但用户把它贴到公开场合前应当知情。
+                // 此处不采集任何设备标识符，仅提示已包含哪些环境信息。
+                writer.append("提示：本报告包含设备型号、系统版本、WebView 版本等环境信息，\n")
+                writer.append("      用于复现问题。这些信息不含设备标识，但若公开发布请自行斟酌。\n")
                 writer.append("=".repeat(48) + "\n")
                 files.forEach { file ->
                     writer.append("--- ${file.name} ---\n")
@@ -221,7 +263,7 @@ object Redactor {
         // 邮箱：Steam 的错误文本偶尔会带上账号邮箱
         Regex("(?i)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}") to { "***" },
         Regex("(?<![0-9a-fA-F])[0-9a-fA-F]{40,}(?![0-9a-fA-F])") to { "***" },
-        Regex("(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])") to { "***" }
+        Regex("(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])") to { "***" }
     )
 
     fun scrub(text: String): String {

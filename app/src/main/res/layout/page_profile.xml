@@ -27,9 +27,9 @@
                 android:id="@+id/profileAvatar"
                 android:layout_width="70dp"
                 android:layout_height="70dp"
-                android:background="@drawable/bg_avatar_ring"
+                android:background="@drawable/bg_avatar_rounded_large"
+                android:clipToOutline="true"
                 android:contentDescription="Steam 头像"
-                android:padding="3dp"
                 android:scaleType="centerCrop"
                 android:src="@drawable/ic_avatar_placeholder" />
 
@@ -70,7 +70,7 @@
             android:layout_marginStart="4dp"
             android:layout_marginTop="22dp"
             android:layout_marginBottom="8dp"
-            android:text="账号与设置"
+            android:text="实验性功能"
             android:textColor="@color/text_muted"
             android:textSize="11sp" />
 

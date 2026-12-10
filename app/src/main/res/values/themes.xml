@@ -22,4 +22,30 @@
     <style name="DarkBottomSheetStyle" parent="Widget.MaterialComponents.BottomSheet.Modal">
         <item name="android:background">@drawable/bg_sheet</item>
     </style>
+
+    <!--
+      应用内对话框主题。
+      系统默认对话框是浅灰方角，与本应用的纯黑暗色风格割裂明显，
+      这里统一成深色面板 + 圆角，标题与正文配色保持一致。
+    -->
+    <style name="DarkDialog" parent="Theme.AppCompat.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/bg_dialog</item>
+        <item name="android:windowMinWidthMajor">84%</item>
+        <item name="android:windowMinWidthMinor">84%</item>
+        <item name="android:windowNoTitle">false</item>
+        <item name="android:backgroundDimAmount">0.6</item>
+        <item name="colorAccent">@color/blue</item>
+        <item name="android:textColorPrimary">@color/text</item>
+        <item name="android:textColorSecondary">@color/text_sub</item>
+        <item name="buttonBarPositiveButtonStyle">@style/DarkDialogButton</item>
+        <item name="buttonBarNegativeButtonStyle">@style/DarkDialogButton</item>
+    </style>
+
+    <style name="DarkDialogButton" parent="Widget.AppCompat.Button.Borderless">
+        <item name="android:textColor">@color/blue</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:paddingStart">18dp</item>
+        <item name="android:paddingEnd">18dp</item>
+    </style>
 </resources>

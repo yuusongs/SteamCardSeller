@@ -119,47 +119,6 @@
                 </LinearLayout>
 
                 <LinearLayout
-                    android:id="@+id/aboutDiagnostics"
-                    android:layout_width="match_parent"
-                    android:layout_height="56dp"
-                    android:layout_marginTop="10dp"
-                    android:background="@drawable/bg_card"
-                    android:foreground="?attr/selectableItemBackground"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="16dp"
-                    android:paddingEnd="16dp">
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="诊断报告"
-                            android:textColor="@color/text"
-                            android:textSize="14sp" />
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="3dp"
-                            android:text="诊断记录默认开启，遇到问题可直接导出脱敏日志"
-                            android:textColor="@color/text_muted"
-                            android:textSize="10sp" />
-                    </LinearLayout>
-
-                    <ImageView
-                        android:layout_width="20dp"
-                        android:layout_height="20dp"
-                        android:contentDescription="@null"
-                        android:src="@drawable/ic_chevron" />
-                </LinearLayout>
-
-                <LinearLayout
                     android:id="@+id/aboutPrivacy"
                     android:layout_width="match_parent"
                     android:layout_height="56dp"
@@ -226,10 +185,6 @@
                         android:contentDescription="@null"
                         android:src="@drawable/ic_chevron" />
                 </LinearLayout>
-
-                <include
-                    android:id="@+id/aboutLicensesBody"
-                    layout="@layout/view_licenses_section" />
 
                 <LinearLayout
                     android:layout_width="match_parent"

@@ -55,6 +55,22 @@
                 android:textColor="@color/gold"
                 android:textSize="10sp"
                 android:visibility="gone" />
+
+            <!-- 上架状态：待确认（黄点）/ 失败（红字）。未处理的卡不显示任何标记。 -->
+            <TextView
+                android:id="@+id/sellState"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_badge_pending"
+                android:paddingStart="7dp"
+                android:paddingTop="2dp"
+                android:paddingEnd="7dp"
+                android:paddingBottom="2dp"
+                android:text="● 待确认"
+                android:textColor="@color/gold"
+                android:textSize="10sp"
+                android:visibility="gone" />
         </LinearLayout>
 
         <TextView
@@ -81,6 +97,22 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
             android:textColor="@color/accent"
+            android:textSize="11sp"
+            android:visibility="gone" />
+
+        <!-- 价格获取失败时显示：说明原因，并提供单张重查，避免整页反复刷新 -->
+        <TextView
+            android:id="@+id/retryPrice"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:background="@drawable/bg_retry_price"
+            android:paddingStart="9dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="9dp"
+            android:paddingBottom="4dp"
+            android:text="重新获取价格"
+            android:textColor="@color/blue"
             android:textSize="11sp"
             android:visibility="gone" />
     </LinearLayout>

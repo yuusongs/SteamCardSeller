@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  头像圆角裁切（小尺寸，46dp 场景）。
+  圆角半径 12dp ≈ 边长 26%，接近小黑盒那种圆润方块，不是正圆。
+  配合 ImageView 的 clipToOutline="true" 把头像图片本身裁成圆角，
+  不再像旧版那样用 oval 背景画一个环形外圈。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@android:color/transparent" />
+    <corners android:radius="12dp" />
+</shape>

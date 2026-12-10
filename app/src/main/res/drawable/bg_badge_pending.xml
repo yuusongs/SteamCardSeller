@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 待确认徽章：黄色系，与闪卡徽章区分开（闪卡用 bg_badge_foil） -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/gold_soft" />
+    <corners android:radius="6dp" />
+</shape>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  头像圆角裁切（大尺寸，70dp 场景）。
+  圆角半径 18dp ≈ 边长 26%，与小尺寸保持一致的比例。
+  配合 ImageView 的 clipToOutline="true" 把头像图片本身裁成圆角。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@android:color/transparent" />
+    <corners android:radius="18dp" />
+</shape>

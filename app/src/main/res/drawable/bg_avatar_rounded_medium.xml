@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  头像圆角裁切（中尺寸，52dp 场景，账号切换列表用）。
+  圆角半径 13dp ≈ 边长 25%，与小/大尺寸保持同一比例。
+  配合 ImageView 的 clipToOutline 把头像图片本身裁成圆角。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@android:color/transparent" />
+    <corners android:radius="13dp" />
+</shape>
