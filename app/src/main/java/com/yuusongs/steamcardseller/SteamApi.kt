@@ -158,6 +158,32 @@ class SteamApi(private val cookies: String) {
         private val STEAM_ID_64 = Regex("^7656119[0-9]{10}$")
 
         fun isValidSteamId64(steamId: String): Boolean = STEAM_ID_64.matches(steamId)
+
+        /**
+         * 浏览器请求头指纹。
+         *
+         * Steam 会对"不像浏览器"的请求在入口直接返回 HTTP 429，与请求频率无关：
+         * 实测同一 IP、同一 URL、连发 10 次，
+         * 只带 User-Agent 时 10 次全部 429；补齐下面这套头后 10 次全部 200。
+         * 因此这些头不是锦上添花，缺一个都可能被挡在门外，
+         * 而且失败表现成"限流"，会让人误以为要放慢速度。
+         *
+         * 注意：这里**不要**手工设置 Accept-Encoding。
+         * OkHttp 只在由它自己添加该头时才会自动解压响应，
+         * 手工加上会拿到未解压的二进制乱码——状态码 200、内容却解析不出来，
+         * 表现成"返回了非 JSON 响应"。
+         */
+        private fun applyBrowserHeaders(
+            b: Request.Builder,
+            accept: String = "application/json, text/javascript, */*; q=0.01"
+        ): Request.Builder = b
+            .header("User-Agent", UA)
+            .header("Accept", accept)
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+            .header("Sec-Fetch-Dest", "empty")
+            .header("Sec-Fetch-Mode", "cors")
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("Connection", "keep-alive")
     }
 
     val client = OkHttpClient.Builder()
@@ -174,9 +200,7 @@ class SteamApi(private val cookies: String) {
 
     private fun getRaw(url: String, referer: String? = null, withCookie: Boolean = true): HttpRes {
         val b = Request.Builder().url(url)
-            .header("User-Agent", UA)
-            .header("Accept", "application/json, text/javascript, */*; q=0.01")
-            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+        applyBrowserHeaders(b)
         if (withCookie && cookies.isNotBlank()) b.header("Cookie", cookies)
         referer?.let { b.header("Referer", it) }
         client.newCall(b.build()).execute().use { resp ->
@@ -185,13 +209,14 @@ class SteamApi(private val cookies: String) {
     }
 
     private fun postRaw(url: String, body: FormBody, referer: String): HttpRes {
-        val req = Request.Builder().url(url)
+        val b = Request.Builder().url(url)
+        applyBrowserHeaders(b, accept = "*/*")
+        b.header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
             .header("Cookie", cookies)
             .header("Referer", referer)
             .header("Origin", "https://steamcommunity.com")
-            .header("User-Agent", UA)
             .post(body)
-            .build()
+        val req = b.build()
         client.newCall(req).execute().use { resp ->
             return HttpRes(
                 resp.code,
@@ -516,7 +541,8 @@ class SteamApi(private val cookies: String) {
     fun fetchPriceHistory(hashName: String): List<PricePoint> {
         lastHistoryError = ""
         val url = "https://steamcommunity.com/market/pricehistory/" +
-                "?appid=753&market_hash_name=" + URLEncoder.encode(hashName, "UTF-8")
+                "?country=CN&currency=23&appid=753&market_hash_name=" +
+                URLEncoder.encode(hashName, "UTF-8")
         val res = try {
             getRaw(url, referer = "https://steamcommunity.com/market/", withCookie = true)
         } catch (e: Exception) {
@@ -528,7 +554,13 @@ class SteamApi(private val cookies: String) {
             return emptyList()
         }
         if (res.code != 200) {
-            lastHistoryError = "HTTP ${res.code}"
+            // 走势接口 400 是 Steam 对走势数据的访问限制，不是「请求太快」，
+            // 把原因写清楚，避免界面提示成限流让人去等。
+            lastHistoryError = if (res.code == 400) {
+                "Steam 限制了走势数据访问（HTTP 400）"
+            } else {
+                "HTTP ${res.code}"
+            }
             // 走势接口在缺少登录态时会返回 400 且响应体为空数组。
             // 这里只记录 Cookie 的键名与是否存在，绝不记录键值——
             // 目的是判断是否缺 sessionid 之类的必需项，同时保证日志可安全外发。
@@ -536,6 +568,12 @@ class SteamApi(private val cookies: String) {
             return emptyList()
         }
         val t = res.body.trim()
+        // 走势接口对没有成交记录的物品返回空数组 []，这属于「确实没有数据」，
+        // 不是网络失败，也不该让用户看出「暂无走势数据」却不知道原因。
+        if (t == "[]") {
+            lastHistoryError = "该物品暂无成交记录"
+            return emptyList()
+        }
         if (!t.startsWith("{")) {
             lastHistoryError = "响应非 JSON"
             return emptyList()
@@ -663,12 +701,20 @@ class SteamApi(private val cookies: String) {
                 .put("success", false)
                 .put("message", "HTTP ${finalRes.code}，请稍后重试")
         }
-        return try {
+        val json = try {
             JSONObject(t)
         } catch (_: Exception) {
-            JSONObject()
+            return JSONObject()
                 .put("success", false)
                 .put("message", "Steam 返回了无法解析的响应")
         }
+        // Steam 拒绝上架时，`message` 往往只是「请刷新页面并重试」这类笼统话，
+        // 真正的原因在同一个响应体的其它字段里（例如 errmsg / strError / 需求确认标记）。
+        // 这里把完整响应体记进诊断日志，日志已统一脱敏，不含凭据；
+        // 不这样做就只能对着笼统一句话猜原因。
+        if (!json.optBoolean("success")) {
+            Diagnostics.log("上架返回 · HTTP ${finalRes.code} · $t")
+        }
+        return json
     }
 }

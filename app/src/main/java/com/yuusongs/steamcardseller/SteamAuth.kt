@@ -335,6 +335,10 @@ object SteamAuth {
             ?: throw IllegalStateException("登录完成响应缺少 transfer_info")
 
         var loginSecure = ""
+        // settleken 会一并下发 steamCountry 等会话 Cookie。
+        // 这些不能丢：sellitem 需要据 steamCountry 判断钱包地区的定价规则，
+        // 缺了它挂单会被拒，且只返回一句笼统的「请刷新页面并重试」。
+        val extraCookies = LinkedHashMap<String, String>()
         for (i in 0 until transfers.length()) {
             val info = transfers.getJSONObject(i)
             val url = info.optString("url")
@@ -356,8 +360,13 @@ object SteamAuth {
             client.newCall(setReq).execute().use { resp ->
                 for (sc in resp.headers("Set-Cookie")) {
                     val kv = sc.substringBefore(";")
-                    if (kv.startsWith("steamLoginSecure=")) {
-                        loginSecure = kv.substringAfter("=")
+                    val name = kv.substringBefore("=", "")
+                    val value = kv.substringAfter("=", "")
+                    if (name.isBlank() || value.isBlank()) continue
+                    when (name) {
+                        "steamLoginSecure" -> if (loginSecure.isBlank()) loginSecure = value
+                        "sessionid" -> {}
+                        else -> extraCookies[name] = value
                     }
                 }
             }
@@ -366,7 +375,9 @@ object SteamAuth {
             throw IllegalStateException("未能获取到 Steam 社区登录凭据，请重试")
         }
 
-        val cookieStr = "sessionid=$sessionId; steamLoginSecure=$loginSecure; Steam_Language=schinese"
+        val cookieParts = StringBuilder("sessionid=$sessionId; steamLoginSecure=$loginSecure; Steam_Language=schinese")
+        extraCookies.forEach { (k, v) -> cookieParts.append("; ").append(k).append("=").append(v) }
+        val cookieStr = cookieParts.toString()
         return LoginTokens(
             steamId = steamId,
             sessionId = sessionId,

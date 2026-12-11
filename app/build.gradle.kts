@@ -32,8 +32,8 @@ android {
         // 提高门槛后旧设备直接无法安装，也就不存在权限弹窗的问题。
         minSdk = 29
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.0.6"
+        versionCode = 11
+        versionName = "1.0.7"
     }
 
     signingConfigs {

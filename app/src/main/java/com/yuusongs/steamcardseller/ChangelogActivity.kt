@@ -27,6 +27,20 @@ class ChangelogActivity : AppCompatActivity() {
 
         private val releases = listOf(
             Release(
+                version = "1.0.7",
+                date = "2026-12-11",
+                groups = listOf(
+                    Group("修复", listOf(
+                        "上架卡牌不再被 Steam 拒绝。此前所有请求都被当作异常流量挡下，" +
+                            "表现成「限流」或「物品上架出现问题」，重试与等待都无效",
+                        "扫码登录后保存的登录凭据缺少必要信息，导致挂单失败；" +
+                            "现在会等到凭据完整再保存",
+                        "价格走势图恢复显示。此前该接口一直返回错误，走势区域始终无数据",
+                        "上架间隔由每张 4 秒缩短到 2 秒"
+                    ))
+                )
+            ),
+            Release(
                 version = "1.0.6",
                 date = "2026-12-10",
                 groups = listOf(

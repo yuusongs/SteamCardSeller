@@ -976,8 +976,19 @@ private fun cancelAddAccount() {
         "unknown"
     }
 
+    /**
+     * 从 WebView 抓取登录 Cookie。
+     *
+     * 不能抓到一次就收工：扫码完成时 Steam 会连续跳转几次
+     * （login/settoken → 站点首页），sessionid 与 steamLoginSecure 先到，
+     * steamCountry 等会话 Cookie 往往后到。
+     * 早先只在第一次 onPageFinished 抓一次并立即保存，
+     * 存下的 Cookie 就缺了 steamCountry，进而导致挂单被 Steam 拒绝。
+     * 因此这里每次都重新抓，抓到更新的内容就覆盖保存。
+     */
     private fun tryGrabCookies() {
-        val cookie = CookieManager.getInstance().getCookie("https://steamcommunity.com") ?: return
+        val cm = CookieManager.getInstance()
+        val cookie = cm.getCookie("https://steamcommunity.com") ?: return
         if (!cookie.contains("steamLoginSecure")) return
         val map = cookie.split("; ").associate {
             val i = it.indexOf('=')
@@ -986,8 +997,14 @@ private fun cancelAddAccount() {
         val secure = map["steamLoginSecure"] ?: return
         val id = URLDecoder.decode(secure, "UTF-8").substringBefore("||")
         if (id.isBlank()) return
-        sessionId = map["sessionid"]?.takeIf { it.isNotBlank() }
+        val newSessionId = map["sessionid"]?.takeIf { it.isNotBlank() }
             ?: UUID.randomUUID().toString().replace("-", "")
+        // 内容没有变得更完整就不重复写盘。
+        val changed = id != steamId || newSessionId != sessionId || cookie.length > cookies.length
+        if (!changed) return
+        sessionId = newSessionId
+        cookies = cookie
+        cm.flush()
         saveLogin(SteamAuth.LoginTokens(id, sessionId, cookie, "", ""))
     }
 
@@ -1787,10 +1804,15 @@ private fun cancelAddAccount() {
                         progress.progress = doneUnits
                         counts.text = "成功 $ok · 失败 $fail · 跳过 $skip · 进度 $doneUnits/$totalUnits"
                     }
-                    // 正常节奏 4 秒一张，降低触发限流的概率；
-                    // 已限流时每张只发一次、结果必然失败，间隔缩到 1 秒，
-                    // 让用户尽快看完结果而不是逐张干等。
-                    delay(if (rateLimited) 1000L else 4000L)
+                    // 每张之间固定 2 秒间隔。
+                    // 这个值来自实际可用的节奏参照：同样批量挂卡的工具也是 2 秒一张。
+                    // 注意间隔不是防限流的手段——Steam 对"不像浏览器"的请求
+                    // 是直接拒绝（表现为 429），与快慢无关，相关处理在 SteamApi 的请求头里。
+                    // 这里保留间隔只是让请求不要连成一条线。
+                    // 真被限流时不再加速硬发，整批已经处于必定失败的状态，
+                    // 由上层中止并提示，而不是靠缩短间隔把错误更快地刷出来。
+                    if (rateLimited) break
+                    delay(2000L)
                 }
             }
             withContext(Dispatchers.Main) {
