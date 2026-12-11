@@ -27,6 +27,24 @@ class ChangelogActivity : AppCompatActivity() {
 
         private val releases = listOf(
             Release(
+                version = "1.0.8",
+                date = "2026-12-11",
+                groups = listOf(
+                    Group("新增", listOf(
+                        "「我的」页显示账号所在的国家/地区，换区后点头像更新即可看到最新值",
+                        "库存页显示 Steam 钱包余额，与卡片列表一起随下拉刷新更新",
+                        "头像底部新增「点击更新」，点一下即可拉取最新的昵称、头像与地区，" +
+                            "有变化的项目会同步到库存页"
+                    )),
+                    Group("修复", listOf(
+                        "价格按账号实际币种显示。此前一律按人民币处理，" +
+                            "港区、欧元区等账号会把「HK\$ 1.50」显示成「¥ 1.50」",
+                        "价格走势图跟随账号币种，不再固定显示人民币",
+                        "预计到手金额改为按分累加，多张卡合计不再出现分位误差"
+                    ))
+                )
+            ),
+            Release(
                 version = "1.0.7",
                 date = "2026-12-11",
                 groups = listOf(

@@ -425,17 +425,31 @@ class SteamApi(private val cookies: String) {
      */
     fun fetchPricingConfig(appId: Int = 753) {
         var wallet = WalletInfo.CNY
+        var currencyResolved = false
         try {
-            val res = getRaw(
-                "https://steamcommunity.com/market/actions?q=QueryUserBillingInfo&qp=[]",
-                referer = "https://steamcommunity.com/market/",
-                withCookie = true
-            )
-            if (res.code == 200) {
-                wallet = PricingConfigParser.parseBillingInfo(res.body) ?: wallet
+            val body = fetchBillingInfoBody()
+            if (body != null) {
+                wallet = PricingConfigParser.parseBillingInfo(body) ?: wallet
+                currencyResolved = applyCurrencyFromBillingInfo(body)
             }
         } catch (_: Exception) {
             // 拉不到就用默认值
+        }
+        // 钱包信息里没有币种时，用价格接口自身的返回反推一次：
+        // priceoverview 返回的 lowest_price 自带符号，取一张有价的卡即可。
+        if (!currencyResolved) {
+            currencyResolved = probeCurrencyFromPrice()
+        }
+        if (!currencyResolved) {
+            // 拉取失败时**不重置**已确定的货币与地区：
+            // 之前一次成功的结果比人民币默认值更接近真实值，
+            // 直接重置会让界面上已经显示的地区突然消失（用户看到的就是这样）。
+            // 只有从未取得过（仍是默认值）时才提示一次。
+            if (!Currency.resolved) {
+                Diagnostics.log("货币与地区 · 未能获取，暂按人民币处理，价格可能与该账号实际币种不符")
+            } else {
+                Diagnostics.log("货币与地区 · 本次拉取失败，沿用上次结果")
+            }
         }
         try {
             val res = getRaw(
@@ -452,6 +466,171 @@ class SteamApi(private val cookies: String) {
         Pricing.update(wallet)
     }
 
+    /**
+     * 取当前账号的市场账单信息（含地区、货币、钱包余额）。
+     *
+     * 官方前端这样调用：`fetch('/market/actions', { method: 'POST', body: new FormData()
+     * 中放 input_json })`，即 **POST**，`q` 在 query string 上、`input_json` 在表单体里。
+     * 之前用 GET 拼 `?q=...&qp=[]` 拿不到数据，地区与钱包因此一直显示不出来；
+     * 另一个试过的 `GET /market/userbillinginfo` 实测 404，这个端点并不存在。
+     *
+     * 这里按官方方式 POST，并保留 GET 与另一个路径作为兜底，
+     * 任一成功即返回；响应结构在解析处做兼容。
+     */
+    private fun fetchBillingInfoBody(): String? {
+        // 1) 官方方式：POST /market/actions?q=QueryUserBillingInfo，体里放 input_json
+        try {
+            val form = FormBody.Builder()
+                .add("input_json", "{}")
+                .build()
+            val res = postRaw(
+                "https://steamcommunity.com/market/actions?q=QueryUserBillingInfo",
+                form,
+                "https://steamcommunity.com/market/"
+            )
+            if (res.code == 200 && res.body.trim().startsWith("{")) {
+                Diagnostics.log("账单信息 · 来源 actions(POST) · ${res.body.take(300)}")
+                return res.body
+            }
+            Diagnostics.log("账单信息 · 来源 actions(POST) · HTTP ${res.code}")
+        } catch (_: Exception) {
+            Diagnostics.log("账单信息 · 来源 actions(POST) · 请求异常")
+        }
+
+        // 2) 兜底：GET 拼接（旧路径，部分账号仍可用）
+        try {
+            val res = getRaw(
+                "https://steamcommunity.com/market/actions?q=QueryUserBillingInfo&qp=[]",
+                referer = "https://steamcommunity.com/market/",
+                withCookie = true
+            )
+            if (res.code == 200 && res.body.trim().startsWith("{")) {
+                Diagnostics.log("账单信息 · 来源 actions(GET) · ${res.body.take(300)}")
+                return res.body
+            }
+            Diagnostics.log("账单信息 · 来源 actions(GET) · HTTP ${res.code}")
+        } catch (_: Exception) {
+            Diagnostics.log("账单信息 · 来源 actions(GET) · 请求异常")
+        }
+        return null
+    }
+
+    /**
+     * 只取地区与货币，供「我的」页更新资料时使用。
+     *
+     * 与 refreshWalletBalance 的分工：
+     * - 本方法只管地区 / 货币，**不写余额**；
+     * - refreshWalletBalance 只管余额，不碰地区。
+     * 这样「我的」页更新不会顺带把库存页的钱包数字刷掉，
+     * 库存页下拉也不会改掉已经确定的地区。
+     */
+    fun fetchBillingInfoOnly() {
+        val body = fetchBillingInfoBody() ?: return
+        // 复用地区解析，但先记下余额以免它被写入
+        val before = Currency.walletBalanceCents
+        val ok = applyCurrencyFromBillingInfo(body)
+        Currency.updateWalletBalance(before)
+        if (ok) {
+            Diagnostics.log("货币与地区 · 更新为 " +
+                SteamCurrency.regionName(Currency.current.countryCode) +
+                " · 货币编号 ${Currency.current.currencyId}")
+        }
+    }
+
+    /**
+     * 只取钱包余额，用于库存页下拉刷新。
+     *
+     * 与 fetchPricingConfig 的区别：这里不重新解析货币与费率，
+     * 只读 wallet_balance 一项。库存页的刷新需求就是「看看余额变了没」，
+     * 顺带改币种或费率既无必要，也可能把已经确定的参数改动掉。
+     */
+    fun refreshWalletBalance() {
+        try {
+            val body = fetchBillingInfoBody() ?: return
+            val json = JSONObject(body)
+            // /market/userbillinginfo 的字段直接挂在根上，
+            // 而 market/actions 的响应包了一层 data，两种都兼容。
+            val data = json.optJSONObject("data") ?: json
+            val info = data.optJSONObject("wallet_info") ?: data
+            val raw = info.optString("wallet_balance")
+                .ifBlank { info.optString("balance") }
+            raw.toLongOrNull()?.let { Currency.updateWalletBalance(it) }
+        } catch (_: Exception) {
+            // 取不到就保持原值，界面显示上一次的数字而不是清零。
+        }
+    }
+
+    /**
+     * 从 QueryUserBillingInfo 的响应里取出货币与地区。
+     *
+     * Steam 这里返回的字段比较分散：wallet_currency（货币编号）、
+     * wallet_country（地区码，可能缺）。缺地区时按货币编号表反查。
+     * 取不到就返回 false，交给价格接口反推。
+     */
+    private fun applyCurrencyFromBillingInfo(body: String): Boolean {
+        val json = try {
+            JSONObject(body)
+        } catch (_: Exception) {
+            return false
+        }
+        val data = json.optJSONObject("data") ?: json
+        val info = data.optJSONObject("wallet_info") ?: data
+        // 钱包余额（分）。Steam 以「分」为单位返回字符串，例如 "171" 表示 ¥1.71。
+        // 先于货币编号赋值：货币拿不到不代表余额拿不到，两者互不阻塞。
+        // 取不到就保持 -1，界面不显示，不猜测一个可能错误的金额。
+        val balanceRaw = info.optString("wallet_balance")
+            .ifBlank { info.optString("balance") }
+        balanceRaw.toLongOrNull()?.let { Currency.updateWalletBalance(it) }
+
+        val currencyId = info.optInt("wallet_currency", 0)
+        if (currencyId <= 0) return false
+
+        val country = info.optString("wallet_country")
+            .ifBlank { info.optString("country_code") }
+            .ifBlank { SteamCurrency.knownCountry(currencyId) }
+            .ifBlank { "US" }
+        val symbol = SteamCurrency.knownSymbol(currencyId) ?: "¥"
+        val label = info.optString("wallet_currency_name")
+            .ifBlank { SteamCurrency.knownLabel(currencyId, country) }
+        Currency.update(
+            CurrencyInfo(
+                currencyId = currencyId,
+                countryCode = country,
+                symbol = symbol,
+                label = label
+            )
+        )
+        Diagnostics.log("货币与地区 · $label · $country · 货币编号 $currencyId · 符号 $symbol")
+        return true
+    }
+
+    /**
+     * 用一个已知有价的物品反推当前账号的货币。
+     *
+     * priceoverview 返回的 lowest_price 自带符号，比如何种货币一目了然；
+     * 同时响应里的 success 也能区分是否拿得到价。
+     * 用常见且几乎总有成交的 Steam 卡牌作为探针，避免挑到无人问津的物品。
+     */
+    private fun probeCurrencyFromPrice(): Boolean {
+        val probe = "730-Blue Age Printed T-Shirt"
+        return try {
+            val url = "https://steamcommunity.com/market/priceoverview/" +
+                    "?appid=730&market_hash_name=" + URLEncoder.encode(probe, "UTF-8")
+            val res = getRaw(url, referer = "https://steamcommunity.com/market/", withCookie = true)
+            if (res.code != 200) return false
+            val json = JSONObject(res.body)
+            val text = json.optString("lowest_price").ifBlank { json.optString("median_price") }
+            val symbol = CurrencyInfo.symbolFromPriceText(text) ?: return false
+            // 符号相同无法区分货币，仍按默认地区处理，但至少符号是对的。
+            val (id, country, label) = SteamCurrency.guessFromSymbol(symbol)
+            Currency.update(CurrencyInfo(id, country, symbol, label))
+            Diagnostics.log("货币与地区 · 由价格符号推断为 $label（$symbol）")
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /** 查当前最低挂单价、中位价与 24h 销量（currency=23 人民币） */
     /**
      * 查询单张卡的价格概况。
@@ -466,7 +645,8 @@ class SteamApi(private val cookies: String) {
     fun fetchPrice(hashName: String): PriceInfo? {
         lastPriceError = ""
         val url = "https://steamcommunity.com/market/priceoverview/" +
-                "?country=CN&currency=23&appid=753&market_hash_name=" +
+                "?country=${Currency.current.countryCode}&currency=${Currency.current.currencyId}" +
+                "&appid=753&market_hash_name=" +
                 URLEncoder.encode(hashName, "UTF-8")
         val res = try {
             getRaw(url, referer = "https://steamcommunity.com/market/", withCookie = false)
@@ -541,7 +721,8 @@ class SteamApi(private val cookies: String) {
     fun fetchPriceHistory(hashName: String): List<PricePoint> {
         lastHistoryError = ""
         val url = "https://steamcommunity.com/market/pricehistory/" +
-                "?country=CN&currency=23&appid=753&market_hash_name=" +
+                "?country=${Currency.current.countryCode}&currency=${Currency.current.currencyId}" +
+                "&appid=753&market_hash_name=" +
                 URLEncoder.encode(hashName, "UTF-8")
         val res = try {
             getRaw(url, referer = "https://steamcommunity.com/market/", withCookie = true)

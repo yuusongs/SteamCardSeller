@@ -198,8 +198,8 @@ class ChartView @JvmOverloads constructor(
         canvas.drawPath(line, linePaint)
 
         // 左右轴：价格用绿字，数量用蓝字
-        canvas.drawText("¥%.2f".format(maxP), 2f.dp, padT + 3f.sp, axisPricePaint)
-        canvas.drawText("¥%.2f".format(minP), 2f.dp, padT + h + 3f.sp, axisPricePaint)
+        canvas.drawText(Currency.format(Math.round(maxP * 100)), 2f.dp, padT + 3f.sp, axisPricePaint)
+        canvas.drawText(Currency.format(Math.round(minP * 100)), 2f.dp, padT + h + 3f.sp, axisPricePaint)
         canvas.drawText("$maxV", width - 2f.dp, padT, axisVolumePaint)
 
         // 首尾时间标注
@@ -220,7 +220,7 @@ class ChartView @JvmOverloads constructor(
 
             // 气泡三行：时间 / 售价 / 已售件数，与 Steam 一致的顺序
             val l1 = dateFormatter(p.date)
-            val l2 = "¥%.2f".format(p.price)
+            val l2 = Currency.format(Math.round(p.price * 100))
             val l3 = "已售 %d 件".format(p.volume)
             val tw = maxOf(
                 bubbleLinePaint.measureText(l1),

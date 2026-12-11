@@ -23,15 +23,54 @@
             android:orientation="horizontal"
             android:padding="20dp">
 
-            <ImageView
-                android:id="@+id/profileAvatar"
+            <!-- 头像外层：负责圆角裁剪，内部叠一层更新遮罩 -->
+            <FrameLayout
+                android:id="@+id/avatarUpdateTarget"
                 android:layout_width="70dp"
                 android:layout_height="70dp"
                 android:background="@drawable/bg_avatar_rounded_large"
-                android:clipToOutline="true"
-                android:contentDescription="Steam 头像"
-                android:scaleType="centerCrop"
-                android:src="@drawable/ic_avatar_placeholder" />
+                android:clipToOutline="true">
+
+                <ImageView
+                    android:id="@+id/profileAvatar"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="Steam 头像"
+                    android:scaleType="centerCrop"
+                    android:src="@drawable/ic_avatar_placeholder" />
+
+                <!--
+                  更新条：常驻在头像底部约四分之一处，样式参照常用的工具类应用。
+                  它不遮住整张头像，只压住底部一条，所以头像本身始终可见。
+                -->
+                <LinearLayout
+                    android:id="@+id/avatarUpdateOverlay"
+                    android:layout_width="match_parent"
+                    android:layout_height="20dp"
+                    android:layout_gravity="bottom"
+                    android:background="#B3000000"
+                    android:gravity="center"
+                    android:orientation="horizontal"
+                    android:visibility="visible">
+
+                    <ImageView
+                        android:id="@+id/avatarUpdateIcon"
+                        android:layout_width="11dp"
+                        android:layout_height="11dp"
+                        android:contentDescription="更新"
+                        android:src="@drawable/ic_refresh" />
+
+                    <TextView
+                        android:id="@+id/avatarUpdateLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="3dp"
+                        android:text="点击更新"
+                        android:textColor="#FFFFFF"
+                        android:textSize="9sp"
+                        android:maxLines="1" />
+                </LinearLayout>
+            </FrameLayout>
 
             <LinearLayout
                 android:layout_width="0dp"
@@ -50,6 +89,19 @@
                     android:textColor="@color/text"
                     android:textSize="20sp"
                     android:textStyle="bold" />
+
+                <!-- 账号所在国家/地区：换区后会随刷新变化 -->
+                <TextView
+                    android:id="@+id/profileRegion"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text=""
+                    android:textColor="@color/text_sub"
+                    android:textSize="11sp"
+                    android:visibility="gone" />
 
                 <TextView
                     android:id="@+id/profileSteamId"

@@ -46,6 +46,115 @@ data class WalletInfo(
 }
 
 /**
+ * 当前账号的货币与地区。
+ *
+ * 价格不能假设是人民币：
+ * - 不同地区币种不同，符号还常撞车（人民币/日元都是 ¥，美元/港币/加元/新加坡元都是 $）；
+ * - 同一张卡在不同币种下的价格数字完全不同，走势图纵轴也跟着变；
+ * - Steam 的请求参数拜 country / currency 两个参数决定拿哪一套数据。
+ *
+ * 因此这里记住「登录后从服务端拉到的真实值」，所有请求与显示都读这一份，
+ * 不再在代码里写死 CN 与人民币符号。
+ */
+data class CurrencyInfo(
+    /** Steam 的货币编号，用于 priceoverview / pricehistory 的 currency 参数。 */
+    val currencyId: Int,
+    /** ISO 地区码，用于 country 参数，例如 CN / HK / UA。 */
+    val countryCode: String,
+    /** 显示用符号，直接取自 Steam 返回的字符串，例如 ¥、HK$、€、₴。 */
+    val symbol: String,
+    /** 地区与币种的中文名，用于界面展示。 */
+    val label: String
+) {
+    companion object {
+        /** 默认值：人民币 / 中国区。只在拉取失败时兜底。 */
+        val CNY = CurrencyInfo(
+            currencyId = 23,
+            countryCode = "CN",
+            symbol = "¥",
+            label = "中国（大陆）"
+        )
+
+        /**
+         * 从 Steam 返回的价格字符串里取出货币符号。
+         *
+         * 例如 "HK$ 1.50" → "HK$"，"¥ 0.41" → "¥"，"0,05€" → "€"。
+         * 取不到时退回默认符号，绝不编造一个。
+         */
+        fun symbolFromPriceText(text: String): String? {
+            val t = text.trim()
+            if (t.isEmpty()) return null
+            // 前缀式（"¥ 0.41"、"HK$ 1.50"）取第一个数字之前的部分
+            val firstDigit = t.indexOfFirst { it.isDigit() }
+            if (firstDigit > 0) {
+                val prefix = t.substring(0, firstDigit).trim()
+                if (prefix.isNotEmpty()) return prefix
+            }
+            // 后缀式（"0,05€"）取最后一段非数字
+            val lastDigit = t.indexOfLast { it.isDigit() }
+            if (lastDigit >= 0 && lastDigit < t.lastIndex) {
+                val suffix = t.substring(lastDigit + 1).trim()
+                if (suffix.isNotEmpty()) return suffix
+            }
+            return null
+        }
+    }
+}
+
+/**
+ * 当前生效的货币与地区。
+ *
+ * 登录后由 SteamApi.fetchPricingConfig() 从 QueryUserBillingInfo 取真实值覆盖；
+ * 拉取失败时才退回人民币默认值，并在诊断日志里说明，
+ * 避免非人民币账号被静默按人民币计算。
+ */
+object Currency {
+    @Volatile
+    var current: CurrencyInfo = CurrencyInfo.CNY
+        private set
+
+    /** 是否已经拿到过服务端的真实值（false 表示当前是兜底默认值）。 */
+    @Volatile
+    var resolved: Boolean = false
+        private set
+
+    fun update(info: CurrencyInfo) {
+        current = info
+        resolved = true
+    }
+
+    fun reset() {
+        current = CurrencyInfo.CNY
+        resolved = false
+        walletBalanceCents = -1L
+    }
+
+    /**
+     * 账号钱包余额（分）。
+     *
+     * 来自 QueryUserBillingInfo 的 wallet_balance，单位与钱包一致。
+     * -1 表示尚未取到，界面不显示。每次下拉刷新库存时重取一次，
+     * 因为期间可能卖出了卡或充了值，与库存内容无关。
+     */
+    @Volatile
+    var walletBalanceCents: Long = -1L
+        private set
+
+    fun updateWalletBalance(cents: Long) {
+        walletBalanceCents = cents
+    }
+
+    /** 把「分」格式化成带币种符号的字符串，例如 41 → "¥ 0.41"。 */
+    fun format(cents: Int): String = format(cents.toLong())
+
+    fun format(cents: Long): String {
+        val sign = if (cents < 0) "-" else ""
+        val v = kotlin.math.abs(cents)
+        return "$sign${current.symbol} ${v / 100}.${(v % 100).toString().padStart(2, '0')}"
+    }
+}
+
+/**
  * 当前生效的钱包参数。
  *
  * 登录后由 SteamApi.fetchPricingConfig() 拉取真实值覆盖；
@@ -161,7 +270,10 @@ object PricingConfigParser {
         } catch (_: Exception) {
             return null
         }
-        val data = json.optJSONObject("data") ?: return null
+        // 两种响应结构都要认：
+        // - GET /market/userbillinginfo：字段直接挂在根上；
+        // - market/actions 的 QueryUserBillingInfo：包了一层 data。
+        val data = json.optJSONObject("data") ?: json
         val info = data.optJSONObject("wallet_info") ?: data
         val floor = info.optInt("wallet_market_minimum", 0)
         if (floor <= 0) return null

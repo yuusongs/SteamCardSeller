@@ -72,11 +72,8 @@ class CardAdapter(
             item.lowestCents < 0 -> "正在获取价格…"
             else -> {
                 val vol = if (item.volume24h >= 0) " · 24h ${item.volume24h} 件" else ""
-                "最低 ¥%.2f  中位 ¥%.2f%s".format(
-                    item.lowestCents / 100.0,
-                    item.medianCents / 100.0,
-                    vol
-                )
+                "最低 " + Currency.format(item.lowestCents) +
+                    "  中位 " + Currency.format(item.medianCents) + vol
             }
         }
 
@@ -107,11 +104,9 @@ class CardAdapter(
                 // 口径与 Steam 一致：买家支付多少（Steam 挂单页显示的那个数），
                 // 以及扣掉手续费后卖家实收多少。
                 val receive = effectiveReceiveCents(item, mode)
-                holder.receive.text = "${prefix}买家付 ¥%.2f   →   实收 ¥%.2f%s".format(
-                    buyerPaysCents(receive.toInt()) / 100.0,
-                    receive / 100.0,
-                    count
-                )
+                holder.receive.text = prefix + "买家付 " +
+                    Currency.format(buyerPaysCents(receive.toInt())) +
+                    "   →   实收 " + Currency.format(receive) + count
             }
         }
 

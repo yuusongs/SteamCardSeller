@@ -43,6 +43,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -81,6 +82,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var profileAvatar: ImageView
     private lateinit var profileNickname: TextView
     private lateinit var profileSteamId: TextView
+    private lateinit var profileRegion: TextView
+    private lateinit var avatarUpdateOverlay: View
+    private lateinit var avatarUpdateIcon: ImageView
+    private lateinit var avatarUpdateLabel: TextView
+    private lateinit var walletRow: View
+    private lateinit var walletBalanceText: TextView
+    /** 正在刷新资料，防止连点重复请求。 */
+    private var profileRefreshing = false
     private lateinit var normalOptions: LinearLayout
     private lateinit var foilOptions: LinearLayout
     private lateinit var filterAll: TextView
@@ -402,13 +411,36 @@ class MainActivity : AppCompatActivity() {
         }
         showMain()
         loadingAccount = false
+        // 地区与钱包是独立于库存的数据，冷启动（不打网络）也要显示上一次的值。
+        // 早先只在 refresh == true 的分支里初始化，覆盖安装后直接冷启动时
+        // 这两块永远不会出现，看上去就像功能没做。
+        applyRegionLabel()
+        applyWalletBalance()
+        // 冷启动也补一次地区与钱包：进程重启后内存里的值会丢，
+        // 只画一次空数据等于什么都没做。不带刷新时这一步单独跑，不牵动库存。
+        if (!refresh && steamId.isNotBlank() && api != null) {
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) {
+                    runCatching { api?.fetchPricingConfig() }
+                }
+                applyRegionLabel()
+                applyWalletBalance()
+            }
+        }
         if (refresh) {
             loadProfile()
-            refreshInventory(silent = true)
-            // 手续费下限与费率随钱包和发行商而变，拉到真实值后界面价格才与
-            // Steam 确认页对得上。拉失败会退回人民币默认值。
-            lifecycleScope.launch(Dispatchers.IO) {
-                runCatching { api?.fetchPricingConfig() }
+            // 币种与费率必须在查价之前就绪：查价用的是当前币种拼请求参数，
+            // 价格也按当前钱包规则换算。若与库存并行，头几张卡会按默认的人民币
+            // 计算，非人民币账号会算出错误的挂出价。
+            // 这里先等它落地再刷新库存，代价只是一次网络往返，且发生在进库存页之前。
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) {
+                    runCatching { api?.fetchPricingConfig() }
+                }
+                // 币种拿到后地区也就定了，顺手把「我的」页那一行刷出来。
+                applyRegionLabel()
+                applyWalletBalance()
+                refreshInventory(silent = true)
             }
         }
     }
@@ -610,8 +642,25 @@ private fun cancelAddAccount() {
         nicknameText = findViewById(R.id.nicknameText)
         steamIdText = findViewById(R.id.steamIdText)
         profileAvatar = findViewById(R.id.profileAvatar)
+        // 更新入口挂在外层容器上：遮罩铺满整个头像区域，
+        // 监听 ImageView 时点击会被遮罩吞掉，点了没反应。
+        val avatarTarget = findViewById<android.view.View>(R.id.avatarUpdateTarget)
+        avatarTarget.setOnClickListener {
+            Diagnostics.log("点击 · 更新资料")
+            refreshProfileOnly()
+        }
         profileNickname = findViewById(R.id.profileNickname)
         profileSteamId = findViewById(R.id.profileSteamId)
+        profileRegion = findViewById(R.id.profileRegion)
+        avatarUpdateOverlay = findViewById(R.id.avatarUpdateOverlay)
+        avatarUpdateIcon = findViewById(R.id.avatarUpdateIcon)
+        avatarUpdateLabel = findViewById(R.id.avatarUpdateLabel)
+        walletRow = findViewById(R.id.walletRow)
+        walletBalanceText = findViewById(R.id.walletBalanceText)
+        // 更新条常驻在头像底部，启动时即显示。
+        // 必须在 findViewById 之后设置：此前把这一行放在赋值之前，
+        // lateinit 尚未初始化，一启动就崩。
+        avatarUpdateOverlay.visibility = View.VISIBLE
         normalOptions = findViewById(R.id.normalOptions)
         foilOptions = findViewById(R.id.foilOptions)
         filterAll = findViewById(R.id.filterAll)
@@ -714,7 +763,11 @@ private fun cancelAddAccount() {
         swipeRefresh.setDistanceToTriggerSync(160)
         swipeRefresh.setOnRefreshListener {
             Diagnostics.log("操作 · 下拉刷新库存")
+            // 一次下拉同时做两件事：刷新卡片列表与刷新钱包余额。
+            // 余额与库存内容无关（可能刚卖掉卡或充了值），但用户的心智模型
+            // 就是「下拉一次，这个页面上的东西都是最新的」，所以不拆成两个入口。
             refreshInventory()
+            refreshWalletBalance()
         }
         filterAll.setOnClickListener {
             Diagnostics.log("点击 · 筛选全部")
@@ -1250,6 +1303,137 @@ private fun cancelAddAccount() {
         }
     }
 
+    /**
+     * 刷新钱包余额（只做这一件事）。
+     *
+     * 挂在库存页的下拉刷新上：余额与库存内容无关，
+     * 期间可能卖出了卡、有人买了你挂的单、或你充了值，所以每次刷新重取一次。
+     * 这里刻意不碰地区与资料——「我的」页有自己的入口负责那些。
+     */
+    private fun refreshWalletBalance() {
+        val currentApi = api ?: return
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { currentApi.refreshWalletBalance() }
+            }
+            applyWalletBalance()
+        }
+    }
+
+    /** 把当前地区显示到「我的」页昵称下方；未取到时整行隐藏而不是留一条空行。 */
+    private fun applyRegionLabel() {
+        if (!::profileRegion.isInitialized) return
+        val info = Currency.current
+        val text = if (Currency.resolved) {
+            "地区：" + SteamCurrency.regionName(info.countryCode)
+        } else {
+            ""
+        }
+        profileRegion.text = text
+        profileRegion.visibility = if (text.isBlank()) View.GONE else View.VISIBLE
+    }
+
+    /** 库存页显示钱包余额；没取到时隐藏整行。 */
+    private fun applyWalletBalance() {
+        if (!::walletRow.isInitialized) return
+        val cents = Currency.walletBalanceCents
+        if (cents < 0) {
+            walletRow.visibility = View.GONE
+        } else {
+            walletRow.visibility = View.VISIBLE
+            walletBalanceText.text = Currency.format(cents)
+        }
+    }
+
+    /**
+     * 头像上的「点击更新」。
+     *
+     * 只刷新资料（昵称 / 头像 / 地区），不动库存与价格：
+     * 用户要的是「我的资料变了吗」，不是重新拉一遍库存。
+     * 刷新后哪个变了就同步哪个到库存页，没变的不重绘。
+     */
+    private fun refreshProfileOnly() {
+        if (steamId.isBlank()) return
+        if (profileRefreshing) return
+        profileRefreshing = true
+        setAvatarUpdating(true)
+        val requestSteamId = steamId
+        lifecycleScope.launch {
+            // 只取资料（昵称 / 头像 / 地区）。
+            // 钱包余额归库存页的下拉刷新管，这里刻意不碰：
+            // 两个入口各管各的，点了谁的更新就只更新谁负责的那部分。
+            val profile = withContext(Dispatchers.IO) {
+                runCatching { SteamApi(cookies).fetchProfile(requestSteamId) }.getOrNull()
+            }
+            // 地区来自账单接口，单独取一次；该方法同时会更新余额字段，
+            // 但「我的」页不读余额，所以不会在界面上串到库存页去。
+            withContext(Dispatchers.IO) {
+                runCatching { api?.fetchBillingInfoOnly() }
+            }
+            profileRefreshing = false
+            setAvatarUpdating(false)
+            if (requestSteamId != steamId) return@launch
+
+            if (profile == null) {
+                Diagnostics.log("更新资料 · 失败")
+                toast("更新失败，请检查网络")
+                return@launch
+            }
+            val newNick = profile.nickname.takeIf { it.isNotBlank() && it != "Steam 玩家" }
+            val oldNick = currentAccount?.nickname.orEmpty()
+            val oldAvatar = currentAccount?.avatarUrl.orEmpty()
+            val newAvatar = profile.avatarUrl.ifBlank { oldAvatar }
+
+            var changed = false
+            // 昵称只有真的变了才改写，避免把显示用的占位名写进缓存。
+            if (newNick != null && newNick != oldNick) {
+                nicknameText.text = newNick
+                profileNickname.text = newNick
+                changed = true
+            }
+            if (newAvatar.isNotBlank() && newAvatar != oldAvatar) {
+                loadAvatar(newAvatar)
+                prefs().edit()
+                    .putString("cachedAvatarSteamId", requestSteamId)
+                    .putString("cachedAvatarUrl", newAvatar)
+                    .apply()
+                changed = true
+            }
+            if (changed) {
+                // 内容有变才落盘：没变就写一遍只会白白扩大存储且无意义。
+                val base = currentAccount ?: accountStore.getCurrentAccount()
+                if (base != null) {
+                    currentAccount = base.copy(
+                        nickname = newNick ?: base.nickname,
+                        avatarUrl = newAvatar
+                    )
+                    accountStore.updateProfile(
+                        requestSteamId,
+                        newNick ?: base.nickname,
+                        newAvatar
+                    )
+                }
+                Diagnostics.log("更新资料 · 已变更（昵称或头像）")
+            } else {
+                Diagnostics.log("更新资料 · 无变化")
+            }
+            applyRegionLabel()
+            toast("更新完成")
+        }
+    }
+
+    /** 更新过程中头像遮罩的文案与状态。 */
+    private fun setAvatarUpdating(updating: Boolean) {
+        if (!::avatarUpdateOverlay.isInitialized) return
+        // 更新条常驻在头像底部（与图四一致），只切换文案与图标旋转。
+        avatarUpdateOverlay.visibility = View.VISIBLE
+        avatarUpdateLabel.text = if (updating) "更新中…" else "点击更新"
+        avatarUpdateIcon.animate()
+            .rotation(if (updating) 360f else 0f)
+            .setDuration(if (updating) 800L else 0L)
+            .start()
+    }
+
     private fun loadAvatar(url: String) {
         avatarImage.load(url) {
             crossfade(true)
@@ -1523,15 +1707,17 @@ private fun cancelAddAccount() {
 
     private fun updateSelectionSummary() {
         val selected = allItems.filter { it.selected }
-        var sum = 0.0
+        // 以「分」为单位做整数累加：浮点累加多张后会攒出分位误差，显示价与
+        // 实际到手对不上。只有最后格式化时才转成带两位小数的字符串。
+        var sumCents = 0L
         var priced = 0
         selected.forEach { item ->
             val mode = modeFor(item)
             if (item.customBuyerCents != null) {
-                sum += effectiveReceiveCents(item, 0) / 100.0 * item.amount
+                sumCents += effectiveReceiveCents(item, 0) * item.amount
                 priced++
             } else if (item.lowestCents >= 0 && mode >= 0) {
-                sum += receiveCents(item, mode) / 100.0 * item.amount
+                sumCents += receiveCents(item, mode) * item.amount
                 priced++
             }
         }
@@ -1542,7 +1728,7 @@ private fun cancelAddAccount() {
         selectionEstimate.text = if (stillQuerying) {
             "价格查询中…"
         } else {
-            "预计到手 ¥%.2f".format(sum)
+            "预计到手 " + Currency.format(sumCents)
         }
     }
 
@@ -1572,7 +1758,7 @@ private fun cancelAddAccount() {
         game.text = item.gameName + if (item.isFoil) "  ·  闪卡" else ""
         fun baseInfo(): String = buildString {
             if (item.lowestCents >= 0) {
-                append("最低 ¥%.2f · 中位 ¥%.2f".format(item.lowestCents / 100.0, item.medianCents / 100.0))
+                append("最低 " + Currency.format(item.lowestCents) + " · 中位 " + Currency.format(item.medianCents))
                 if (item.volume24h >= 0) append(" · 24h ${item.volume24h} 件")
             }
         }
@@ -1583,19 +1769,15 @@ private fun cancelAddAccount() {
             customReceive.text = when {
                 item.customBuyerCents != null -> {
                     val receive = effectiveReceiveCents(item, 0)
-                    "买家付 ¥%.2f   →   实收 ¥%.2f".format(
-                        buyerPaysCents(receive.toInt()) / 100.0,
-                        receive / 100.0
-                    )
+                    "买家付 " + Currency.format(buyerPaysCents(receive.toInt())) +
+                        "   →   实收 " + Currency.format(receive)
                 }
                 currentMode < 0 -> "当前自动策略：暂不出售"
                 item.lowestCents < 0 -> "尚未获取到自动定价"
                 else -> {
                     val receive = receiveCents(item, currentMode)
-                    "买家付 ¥%.2f   →   实收 ¥%.2f".format(
-                        buyerPaysCents(receive.toInt()) / 100.0,
-                        receive / 100.0
-                    )
+                    "买家付 " + Currency.format(buyerPaysCents(receive.toInt())) +
+                        "   →   实收 " + Currency.format(receive)
                 }
             }
         }
@@ -1773,7 +1955,7 @@ private fun cancelAddAccount() {
                             )
                             val tail = result.optString("message").takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
                             withContext(Dispatchers.Main) {
-                                appendLog("✓ ${item.name}${if (item.amount > 1) " (${index + 1}/${item.amount})" else ""} · 买家付 ¥%.2f$tail".format(buyerPaysCents(receive.toInt()) / 100.0))
+                                appendLog("✓ ${item.name}${if (item.amount > 1) " (${index + 1}/${item.amount})" else ""} · 买家付 ${Currency.format(buyerPaysCents(receive.toInt()))}$tail")
                             }
                         } else {
                             fail++
