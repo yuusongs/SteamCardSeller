@@ -103,14 +103,15 @@
 - 本地构建镜像：`/storage/emulated/0/Download/SteamCardSeller/`
 - 发布密钥：`/storage/emulated/0/Download/SteamCardSeller/keystore/steamcardseller-release.jks`
 - 密钥密码：`/storage/emulated/0/Download/SteamCardSeller/keystore/password.txt`
-- 发布 APK：`/workspace/SteamCardSeller-v1.0.3-release.apk`（SHA-256 `0e84f9ed...7916d`）
-- 手机下载目录副本：`/storage/emulated/0/Download/SteamCardSeller-v1.0.3-release.apk`
+- 发布 APK：`/workspace/SteamCardSeller-v1.0.6-release.apk`（SHA-256 `578943fa8c6010fc38265a4a4f8f58f8d5f12d52a02b51fa521ce57675cc4405`）
+- 手机下载目录副本：`/storage/emulated/0/Download/SteamCardSeller-v1.0.6-release.apk`（同上 SHA-256）
+- **历史版本包已清理**：`/workspace` 与 `Download` 只留当前正式版一份，旧包与调试标记包均已删除，需要时从 GitHub Release 重新下载
 - 定价校验脚本：`tools/verify_pricing.py`（改定价逻辑后必须跑一遍）
 - 昵称回归脚本：`tools/verify_nickname.py`（改昵称相关逻辑后必须跑一遍）
 
 ## Git 状态
 
-- 远端 main 历史：`94c00b9`(v1.0.0) → `6afc80b`(交接文档) → `9929366`(v1.0.1) → `7a74470`(文档) → `a9045c6`(昵称修复) → `4a43931`/`9fb2d47`/`2ef736a`(隐私文案三轮) → `04c2e55`(v1.0.2) → v1.0.3 系列
+- 远端 main 历史：`94c00b9`(v1.0.0) → `6afc80b`(交接文档) → `9929366`(v1.0.1) → `7a74470`(文档) → `a9045c6`(昵称修复) → `4a43931`/`9fb2d47`/`2ef736a`(隐私文案三轮) → `04c2e55`(v1.0.2) → v1.0.3 系列 → v1.0.4 → v1.0.5 → v1.0.6-beta1~3 → `37947d7`(v1.0.6 正式版)
 - **正确的工作分支是 `fresh-main`**，它与 `origin/main` 同步；本地 `main` 是重置前的旧指针，落后若干个提交，**不要用 `main` 提交**
 - `backup-before-reset` 保留旧 v3.2.0 指针
 - **提交前先 `git branch --show-current`**，若不是 `fresh-main` 立即切换
@@ -208,7 +209,11 @@ $ANDROID_HOME/build-tools/34.0.0/apksigner verify --min-sdk-version 23 --verbose
 - 尚未支持 CS2 物品 `730/2`
 - 尚未内置代理设置，依赖系统 VPN / UU / Watt Toolkit
 - 可增加网络诊断页，测试登录、库存、图片域名连通性
-- **免手动确认的端点问题已修好，但仍未在真实挂单上跑通过一次**，建议用便宜卡先验证一次
+- **免手动批量确认仍未在真实挂单上跑通过一次**：接口端点问题已在 v1.0.1 修好，
+  但至今没有一次真实挂单的成功记录。这是目前唯一未经实测的核心功能，建议用便宜卡验证。
+- **v1.0.6 正式版未在真机上完整跑过关键路径**：签名、版本号、代码改动均已验证，
+  但「装上能不能正常用」需用户实测。重点看：登录页返回是否回到切换账号页、
+  冷启动是否先显示缓存列表、走势图四档切换。
 - 未实现会话续期：`refreshToken` 已加密保存，但目前只用于换取 Cookie，没有用它做静默续期；Cookie 失效后需重新登录
 - 仓库没有 Gradle Wrapper（无 `gradlew`），构建需本机已装 Gradle 8.9
 
