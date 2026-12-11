@@ -1,12 +1,13 @@
 # SteamCardSeller 项目交接文档
 
-更新时间：2026-12-10
+更新时间：2026-12-11
 
 ## 版本状态总览
 
 | 版本 | versionCode | 状态 | 说明 |
 |---|---|---|---|
-| **v1.0.6** | 10 | **正式版（Latest）** | 操作日志、库存缓存、走势图重做、登录页调整 |
+| **v1.0.7** | 11 | **正式版（Latest）** | 修复上架被拒、扫码登录凭据不全、走势图无数据 |
+| v1.0.6 | 10 | 历史 | 操作日志、库存缓存、走势图重做、登录页调整（**上架功能实际不可用**） |
 | v1.0.6-beta 3 | 9 | 预发布 | 同 v1.0.6 内容 |
 | v1.0.5 | 6 | 稳定版（历史） | 修复闪退，移除 SteamID 显示 |
 | v1.0.4 | 5 | **已删除** | 打开即闪退，Release 已下线 |
@@ -14,6 +15,36 @@
 
 - **tag 命名不含空格**（git 限制）：`v1.0.6-beta3`，但显示名与 versionName 是 `1.0.6-beta 3`
 - 最低支持 **Android 10（minSdk 29）**：更低版本写下载目录需存储权限，与「不申请权限」的设计冲突
+
+## v1.0.7 改动（2026-12-11）
+
+**背景：v1.0.6 从未成功挂出过任何一张卡。** 所有上架请求都被 Steam 拒绝，
+表现为 `HTTP 429` 或只回一句「您的物品在上架时出现问题」，重试与延长间隔全部无效。
+
+### 根因与修复
+
+- **请求头指纹**（`SteamApi.applyBrowserHeaders`）：Steam 对「不像浏览器」的请求在入口直接返回 429。
+  实测同一 IP、同一 URL 连发 10 次：只带 User-Agent 时 10 次全 429，补齐
+  `Accept-Encoding`（交回 OkHttp 管理，**不可手工设置**，否则响应不解压）、
+  `Sec-Fetch-*`、`Connection` 后 10 次全 200。
+- **扫码登录凭据不全**（`MainActivity.tryGrabCookies`）：扫码完成后 Steam 连续跳转多次，
+  `steamCountry` 等会话 Cookie 后到。原实现在首次 `onPageFinished` 抓一次即保存，凭据不完整。
+  改为每次都比对、内容更完整才覆盖保存，并调用 `CookieManager.flush()`。
+- **密码登录凭据不全**（`SteamAuth.finalizeToCookies`）：原先只取第一个 `steamLoginSecure`，
+  其余 `Set-Cookie` 全丢弃。改为收集全部并拼入 Cookie 头。
+- **走势图无数据**（`SteamApi.fetchPriceHistory`）：请求缺 `country`/`currency` 参数，恒返回 400；
+  另把 `[]` 识别为「该物品暂无成交记录」而非失败。
+- **上架间隔**：4 秒/张 → 2 秒/张；确认限流后直接中止整批，不再逐张空转。
+
+### 真机验证（2026-12-11 21:27）
+
+扫码重新登录后一次通过：`上架成功 · Old Bear · 实收 29 分`、`上架成功 · Something Wrong · 实收 36 分`，
+走势图返回 2018 / 3945 个采样点。**这是本项目首次真实挂单成功记录。**
+
+### 已知未修复
+
+- 二维码有效期偏短，出现过「登录会话已过期，请刷新二维码重试」（21:26:07），刷新后正常。
+- 自动确认（免手动批量确认）**仍无真实成功记录**，本次验证时未填写令牌密钥，走的是手动确认。
 
 ## v1.0.6 改动（2026-12-10）
 
@@ -93,8 +124,8 @@
 - GitHub：https://github.com/yuusongs/SteamCardSeller
 - 签名证书 SHA-256：`e975b7cd8044f5020410b0f0f16d1fc3c1587c939fc9ea0c7c35fe2bde1cd26b`
 - 发布权限：仅 `INTERNET`，无任何存储权限
-- 最新正式版：`v1.0.6`（versionCode 10）
-- 上一版：`v1.0.5`（versionCode 6）
+- 最新正式版：`v1.0.7`（versionCode 11）
+- 上一版：`v1.0.6`（versionCode 10）
 - 构建参数：**必须加** `-Pandroid.aapt2FromMavenOverride=/workspace/buildenv/android-sdk/build-tools/34.0.0/aapt2`
 
 ## 本地路径
@@ -103,15 +134,15 @@
 - 本地构建镜像：`/storage/emulated/0/Download/SteamCardSeller/`
 - 发布密钥：`/storage/emulated/0/Download/SteamCardSeller/keystore/steamcardseller-release.jks`
 - 密钥密码：`/storage/emulated/0/Download/SteamCardSeller/keystore/password.txt`
-- 发布 APK：`/workspace/SteamCardSeller-v1.0.6-release.apk`（SHA-256 `578943fa8c6010fc38265a4a4f8f58f8d5f12d52a02b51fa521ce57675cc4405`）
-- 手机下载目录副本：`/storage/emulated/0/Download/SteamCardSeller-v1.0.6-release.apk`（同上 SHA-256）
+- 发布 APK：`/workspace/SteamCardSeller-v1.0.7-release.apk`（SHA-256 `ed8b1a04a42625379f0cab1bc9770dd0945f13760359d8a77a419c483c089b0f`）
+- 手机下载目录副本：`/storage/emulated/0/Download/SteamCardSeller-v1.0.7-release.apk`（同上 SHA-256）
 - **历史版本包已清理**：`/workspace` 与 `Download` 只留当前正式版一份，旧包与调试标记包均已删除，需要时从 GitHub Release 重新下载
 - 定价校验脚本：`tools/verify_pricing.py`（改定价逻辑后必须跑一遍）
 - 昵称回归脚本：`tools/verify_nickname.py`（改昵称相关逻辑后必须跑一遍）
 
 ## Git 状态
 
-- 远端 main 历史：`94c00b9`(v1.0.0) → `6afc80b`(交接文档) → `9929366`(v1.0.1) → `7a74470`(文档) → `a9045c6`(昵称修复) → `4a43931`/`9fb2d47`/`2ef736a`(隐私文案三轮) → `04c2e55`(v1.0.2) → v1.0.3 系列 → v1.0.4 → v1.0.5 → v1.0.6-beta1~3 → `37947d7`(v1.0.6 正式版)
+- 远端 main 历史：`94c00b9`(v1.0.0) → `6afc80b`(交接文档) → `9929366`(v1.0.1) → `7a74470`(文档) → `a9045c6`(昵称修复) → `4a43931`/`9fb2d47`/`2ef736a`(隐私文案三轮) → `04c2e55`(v1.0.2) → v1.0.3 系列 → v1.0.4 → v1.0.5 → v1.0.6-beta1~3 → `37947d7`(v1.0.6 正式版) → `ac2984d`(v1.0.7)
 - **正确的工作分支是 `fresh-main`**，它与 `origin/main` 同步；本地 `main` 是重置前的旧指针，落后若干个提交，**不要用 `main` 提交**
 - `backup-before-reset` 保留旧 v3.2.0 指针
 - **提交前先 `git branch --show-current`**，若不是 `fresh-main` 立即切换
@@ -211,9 +242,8 @@ $ANDROID_HOME/build-tools/34.0.0/apksigner verify --min-sdk-version 23 --verbose
 - 可增加网络诊断页，测试登录、库存、图片域名连通性
 - **免手动批量确认仍未在真实挂单上跑通过一次**：接口端点问题已在 v1.0.1 修好，
   但至今没有一次真实挂单的成功记录。这是目前唯一未经实测的核心功能，建议用便宜卡验证。
-- **v1.0.6 正式版未在真机上完整跑过关键路径**：签名、版本号、代码改动均已验证，
-  但「装上能不能正常用」需用户实测。重点看：登录页返回是否回到切换账号页、
-  冷启动是否先显示缓存列表、走势图四档切换。
+  （v1.0.7 验证挂单时未填令牌密钥，走的是手动确认。）
+- **v1.0.6 正式版的上架功能实际不可用**，v1.0.7 已修复并在真机验证通过（两张卡挂出成功）。
 - 未实现会话续期：`refreshToken` 已加密保存，但目前只用于换取 Cookie，没有用它做静默续期；Cookie 失效后需重新登录
 - 仓库没有 Gradle Wrapper（无 `gradlew`），构建需本机已装 Gradle 8.9
 
