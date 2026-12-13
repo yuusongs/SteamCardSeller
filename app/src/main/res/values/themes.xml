@@ -46,6 +46,38 @@
         <item name="buttonBarNegativeButtonStyle">@style/DarkDialogButton</item>
     </style>
 
+    <!--
+      只有标题 + 两行正文的短确认框（如「清空诊断日志」）。
+      默认内边距在短内容上显得顶部空旷，这里收得更紧。
+    -->
+    <!--
+      自定义内容确认框：内容自带圆角背景，需要一个不带默认背景与标题的壳。
+    -->
+    <style name="DarkDialog_Transparent" parent="Theme.AppCompat.Dialog.Alert">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowMinWidthMajor">80%</item>
+        <item name="android:windowMinWidthMinor">80%</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimAmount">0.6</item>
+        <item name="colorAccent">@color/blue</item>
+    </style>
+
+    <style name="DarkDialog_Compact" parent="DarkDialog">
+        <item name="android:dialogPreferredPadding">8dp</item>
+        <item name="dialogPreferredPadding">8dp</item>
+        <item name="android:windowMinWidthMajor">78%</item>
+        <item name="android:windowMinWidthMinor">78%</item>
+    </style>
+
+    <!--
+      正文较多的确认框（如「导出前请确认」）。
+      比 Compact 宽松一点，避免密集文字贴边。
+    -->
+    <style name="DarkDialog_Roomier" parent="DarkDialog">
+        <item name="android:dialogPreferredPadding">14dp</item>
+        <item name="dialogPreferredPadding">14dp</item>
+    </style>
+
     <style name="DarkDialogButton" parent="Widget.AppCompat.Button.Borderless">
         <item name="android:textColor">@color/blue</item>
         <item name="android:textSize">14sp</item>

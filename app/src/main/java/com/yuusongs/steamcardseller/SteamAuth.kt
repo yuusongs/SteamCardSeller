@@ -310,8 +310,16 @@ object SteamAuth {
             bytes(2, requestId)
         }.toByteArray()
         val (er, raw) = postProto("PollAuthSessionStatus", req)
+        // 27 = Expired：会话真的废了，只能重来。
         if (er == 27) throw IllegalStateException("登录会话已过期，请刷新二维码重试")
-        if (er != 1) throw IllegalStateException("轮询状态失败（错误码 $er）")
+        // 其余非 1 的返回不等于会话失效。Steam 的语义是
+        // 「满足任意一个 guard 即完成登录」，用户在手机上拒绝一次批准，
+        // 只是这一路没满足，会话仍在等待其它 guard（如手机令牌码）。
+        // 因此这里只记录、不抛出，让轮询继续，用户改为输入令牌码仍可完成登录。
+        if (er != 1) {
+            Diagnostics.log("登录 · 轮询返回错误码 $er（会话继续等待）")
+            return PollResult()
+        }
         val f = parsePb(raw)
         return PollResult(
             newClientId = f.u64(1),

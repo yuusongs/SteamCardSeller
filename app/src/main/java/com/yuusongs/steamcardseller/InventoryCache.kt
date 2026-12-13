@@ -22,12 +22,34 @@ object InventoryCache {
     private fun file(ctx: Context, steamId: String): File =
         File(ctx.filesDir, "$FILE_PREFIX$steamId.json")
 
-    fun load(ctx: Context, steamId: String): List<CardItem> {
-        if (steamId.isBlank()) return emptyList()
+    /** 缓存读取结果：卡片列表 + 写入时间（毫秒）。没有缓存时返回 null。 */
+    data class Snapshot(val items: List<CardItem>, val savedAt: Long)
+
+    /**
+     * 读取缓存。
+     *
+     * 返回时间戳而不是直接返回列表：调用方需要据此判断这份数据是否还值得展示。
+     * 库存是会变的（卡被卖掉、被确认、被撤单），
+     * 把几天前的快照当成当前库存展示，会让人误以为卡还在。
+     */
+    fun loadSnapshot(ctx: Context, steamId: String): Snapshot? {
+        if (steamId.isBlank()) return null
         val f = file(ctx, steamId)
-        if (!f.exists()) return emptyList()
+        if (!f.exists()) return null
         return runCatching {
-            val arr = JSONArray(f.readText(Charsets.UTF_8))
+            val root = JSONObject(f.readText(Charsets.UTF_8))
+            val savedAt = root.optLong("savedAt", 0L)
+            val arr = root.optJSONArray("items") ?: JSONArray()
+            Snapshot(readItems(arr), savedAt)
+        }.getOrNull()
+    }
+
+    /** 兼容旧格式（纯数组），内部转成 Snapshot，时间记为 0 表示未知。 */
+    fun load(ctx: Context, steamId: String): List<CardItem> =
+        loadSnapshot(ctx, steamId)?.items ?: emptyList()
+
+    private fun readItems(arr: JSONArray): List<CardItem> {
+        return runCatching {
             val out = ArrayList<CardItem>(arr.length())
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
@@ -80,7 +102,11 @@ object InventoryCache {
                     }
                 )
             }
-            file(ctx, steamId).writeText(arr.toString(), Charsets.UTF_8)
+            val root = JSONObject().apply {
+                put("savedAt", System.currentTimeMillis())
+                put("items", arr)
+            }
+            file(ctx, steamId).writeText(root.toString(), Charsets.UTF_8)
         }
     }
 

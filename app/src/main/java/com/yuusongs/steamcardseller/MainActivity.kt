@@ -33,6 +33,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.doOnLayout
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -91,6 +92,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var avatarUpdateLabel: TextView
     private lateinit var walletRow: View
     private lateinit var walletBalanceText: TextView
+    /** 头像旁的在线状态：内容取自 Steam 资料页 XML，不做本地推测。 */
+    private lateinit var onlineStatePill: TextView
+    private lateinit var walletToggle: android.widget.ImageButton
+
+    /**
+     * 钱包金额当前是否可见。
+     *
+     * 只影响**显示**，不影响数据：余额始终在 [Currency.walletBalanceCents] 里更新，
+     * 隐藏期间刷新也会正常写入，取消隐藏时立即展示最新值。
+     * 这样「隐藏着卖了卡 → 刷新 → 取消隐藏」拿到的就是新金额，不会出现旧值。
+     */
+    private var walletVisible = true
     /** 正在刷新资料，防止连点重复请求。 */
     private var profileRefreshing = false
     /**
@@ -111,6 +124,9 @@ class MainActivity : AppCompatActivity() {
 
     /** 登录失效提示只弹一次，避免批量操作时反复打扰。 */
     private var authExpiredNotified = false
+
+    /** 库存缓存的最长可用时间：超过即视为过期，冷启动不再展示。 */
+    private val CACHE_MAX_AGE_MS = 30 * 60 * 1000L
     /** 正在静默续期，避免多个 401 并发触发重复续期。 */
     private var authRefreshInFlight = false
     private lateinit var normalOptions: LinearLayout
@@ -431,10 +447,34 @@ class MainActivity : AppCompatActivity() {
         // - 不刷新时（取消添加账号）列表本来就还在内存里，直接保留，
         //   绝不 clear，否则用户刚拿到的价格和勾选会全部丢失。
         if (refresh) {
-            val cached = InventoryCache.load(this, account.steamId)
+            val snapshot = InventoryCache.loadSnapshot(this, account.steamId)
             allItems.clear()
             adapter.items.clear()
-            if (cached.isNotEmpty()) allItems.addAll(cached)
+            // 缓存只用于「冷启动先有内容」，不能当成当前库存：
+            // 期间可能已经卖掉、确认或撤单，卡片早已不在库存里。
+            // 超过 30 分钟的快照直接丢弃，宁可从空白开始，也不展示过期数据；
+            // 未过期的也清掉勾选与价格——那些是上一次的临时状态，
+            // 沿用会导致「已卖掉的卡还打着勾、等着查价」。
+            if (snapshot != null && snapshot.savedAt > 0 &&
+                System.currentTimeMillis() - snapshot.savedAt <= CACHE_MAX_AGE_MS
+            ) {
+                // 只清掉「已上架」那些的勾选：它们可能已被卖掉或确认，
+                // 沿用勾选会让用户以为还要再挂一次。
+                // 未上架的保留勾选——用户重启后本来就是接着上架，
+                // 一律清空等于每次都要重新勾一遍。
+                snapshot.items.forEach { item ->
+                    if (item.sellState != SellState.NONE) item.selected = false
+                }
+                allItems.addAll(snapshot.items)
+                val mins = ((System.currentTimeMillis() - snapshot.savedAt) / 60000).coerceAtLeast(0)
+                Diagnostics.log("库存缓存 · 命中 ${snapshot.items.size} 张 · 距今 ${mins} 分钟")
+            } else if (snapshot != null) {
+                val mins = ((System.currentTimeMillis() - snapshot.savedAt) / 60000).coerceAtLeast(0)
+                Diagnostics.log("库存缓存 · 已过期（${mins} 分钟），已清除")
+                InventoryCache.clear(this, account.steamId)
+            } else {
+                Diagnostics.log("库存缓存 · 无缓存")
+            }
             applyFilter()
             updateSelectionSummary()
         }
@@ -705,6 +745,16 @@ private fun cancelAddAccount() {
         avatarUpdateLabel = findViewById(R.id.avatarUpdateLabel)
         walletRow = findViewById(R.id.walletRow)
         walletBalanceText = findViewById(R.id.walletBalanceText)
+        onlineStatePill = findViewById(R.id.onlineStatePill)
+        walletToggle = findViewById(R.id.walletToggle)
+        // 隐藏状态持久化：截图场景往往是临时决定，不该每次重启又露出来。
+        walletVisible = !prefs().getBoolean("walletHidden", false)
+        walletToggle.setOnClickListener {
+            walletVisible = !walletVisible
+            prefs().edit().putBoolean("walletHidden", !walletVisible).apply()
+            Diagnostics.log(if (walletVisible) "点击 · 显示钱包金额" else "点击 · 隐藏钱包金额")
+            applyWalletBalance()
+        }
         // 更新条常驻在头像底部，启动时即显示。
         // 必须在 findViewById 之后设置：此前把这一行放在赋值之前，
         // lateinit 尚未初始化，一启动就崩。
@@ -816,6 +866,7 @@ private fun cancelAddAccount() {
             // 就是「下拉一次，这个页面上的东西都是最新的」，所以不拆成两个入口。
             refreshInventory()
             refreshWalletBalance()
+            refreshOnlineState()
         }
         filterAll.setOnClickListener {
             Diagnostics.log("点击 · 筛选全部")
@@ -837,6 +888,13 @@ private fun cancelAddAccount() {
         }
         sellBtn.setOnClickListener {
             Diagnostics.log("点击 · 开始上架")
+            // 登录已失效时直接拦住：此时每一张都会返回 401，
+            // 让用户看着一整批红叉比当场说清楚更糟。
+            if (authExpiredNotified) {
+                toast("登录已过期，请到「我的」页退出后重新登录")
+                loginStatus.text = "登录已过期，请重新登录"
+                return@setOnClickListener
+            }
             sellItems(allItems.filter { it.selected })
         }
 
@@ -1366,6 +1424,10 @@ private fun cancelAddAccount() {
         val deadline = System.currentTimeMillis() + 30 * 60 * 1000L
         Diagnostics.log("登录 · 开始等待会话状态（间隔 ${waitMs}ms，最长 30 分钟）")
         var attempt = 0
+        // 连续的「非成功也非过期」返回（例如用户拒绝了 App 批准）。
+        // 这类返回不代表会话失效，但一直重复说明用户没有继续操作，
+        // 累计到一定次数后提示一次，避免用户对着静态界面干等。
+        var idleRejects = 0
         while (System.currentTimeMillis() < deadline) {
             attempt++
             val result = try {
@@ -1382,6 +1444,18 @@ private fun cancelAddAccount() {
             if (allowChallengeRefresh && result.newChallengeUrl.isNotBlank()) {
                 qrSession = qrSession?.copy(challengeUrl = result.newChallengeUrl)
                 withContext(Dispatchers.Main) { renderQr(result.newChallengeUrl) }
+            }
+            if (result.refreshToken.isBlank() && result.newClientId == 0L) {
+                // 本轮没有进展（含用户拒绝批准）。前几次静默，之后提示一次，
+                // 告诉用户还可以改用令牌，避免以为界面卡死。
+                idleRejects++
+                if (idleRejects == 3) {
+                    withContext(Dispatchers.Main) {
+                        loginStatus.text = "尚未完成验证，可输入手机令牌码或重新批准"
+                    }
+                }
+            } else {
+                idleRejects = 0
             }
             if (result.refreshToken.isNotBlank()) {
                 // 走到这里说明会话已就绪。若整个过程没有提交过验证码，
@@ -1503,6 +1577,9 @@ private fun cancelAddAccount() {
                 ?: "Steam 玩家"
             nicknameText.text = displayName
             profileNickname.text = displayName
+            // 冷启动与登录也更新在线状态：它没有本地缓存，
+            // 不在这里取就一直是空白，直到用户手动下拉才出现。
+            applyOnlineState(profile)
             setSteamIdLabel()
             setSteamIdLabel()
             val finalAvatarUrl = profile.avatarUrl.ifBlank { cachedAvatarUrl }
@@ -1561,6 +1638,30 @@ private fun cancelAddAccount() {
     }
 
     /**
+     * 刷新在线状态（库存页下拉时触发）。
+     *
+     * 与钱包一样挂在库存页的下拉刷新上，两者都是「页面上的辅助信息」，
+     * 用户下拉一次就都该是最新的。「我的」页的更新入口只负责资料，
+     * 不重复请求这一项。
+     * 数据来自 Steam 资料页 XML，同一次请求已附带昵称与头像所需的全部字段。
+     */
+    private fun refreshOnlineState() {
+        val currentApi = api ?: return
+        if (steamId.isBlank()) return
+        val requestSteamId = steamId
+        lifecycleScope.launch {
+            val profile = withContext(Dispatchers.IO) {
+                runCatching {
+                    SteamApi(cookies).also { it.onAuthExpired = { handleAuthExpired() } }
+                        .fetchProfile(requestSteamId)
+                }.getOrNull()
+            }
+            if (profile == null || requestSteamId != steamId) return@launch
+            applyOnlineState(profile)
+        }
+    }
+
+    /**
      * 处理登录态失效。
      *
      * 触发来源可能是一次余额刷新、一次资料更新，或一次上架请求，
@@ -1581,6 +1682,10 @@ private fun cancelAddAccount() {
             if (renewed.isNullOrBlank()) {
                 if (authExpiredNotified) return@launch
                 authExpiredNotified = true
+                // 同步更新地区与钱包的显示：原来它们只是「留空」，
+                // 用户看到的是功能消失，而不是登录出了问题。
+                applyRegionLabel()
+                applyWalletBalance()
                 toast("登录已过期，请到「我的」页退出后重新登录")
                 Diagnostics.log("登录态 · 续期失败，已提示用户重新登录")
                 return@launch
@@ -1590,6 +1695,8 @@ private fun cancelAddAccount() {
             api = SteamApi(renewed).also { it.onAuthExpired = { handleAuthExpired() } }
             persistCurrentAccount()
             registerSensitiveValues()
+            // 续期成功后清除失效标记，让地区与钱包恢复正常显示。
+            authExpiredNotified = false
             Diagnostics.log("登录态 · 已静默续期成功")
             applyRegionLabel()
             applyWalletBalance()
@@ -1598,16 +1705,72 @@ private fun cancelAddAccount() {
     }
 
     /** 把当前地区显示到「我的」页昵称下方；未取到时整行隐藏而不是留一条空行。 */
+    /**
+     * 展示 Steam 的在线状态（头像旁的小胶囊）。
+     *
+     * 数据来自 Steam 资料页 XML 的 <onlineState>，是官方给的值，
+     * 不做本地推测——此前这里是布局里写死的「在线」，与实际状态无关，
+     * 容易让人误以为「显示在线 = 一切正常」。
+     * 取不到时整块隐藏，宁可不显示也不编一个状态。
+     */
+    private fun applyOnlineState(profile: SteamProfile) {
+        if (!::onlineStatePill.isInitialized) return
+        val text = profile.displayState
+        if (text.isBlank()) {
+            onlineStatePill.visibility = View.GONE
+            Diagnostics.log("在线状态 · 未取到（资料私密或请求失败）")
+            return
+        }
+        Diagnostics.log("在线状态 · $text（onlineState=${profile.onlineState}）")
+        onlineStatePill.visibility = View.VISIBLE
+        onlineStatePill.text = text
+        // 配色与 Steam 官方一致：灰=离线，绿=游戏中，蓝=在线。
+        // 官方只区分这三种底色，其余状态（忙碌/离开等）都归为蓝色。
+        val color = when (profile.onlineState) {
+            "in-game" -> 0xFF7ED957.toInt()
+            "online" -> 0xFF6FA8DC.toInt()
+            else -> 0xFF8A8F98.toInt()
+        }
+        onlineStatePill.setTextColor(color)
+        // 背景也必须跟着变：原来用的是固定的绿色胶囊（bg_pill_green），
+        // 只改文字颜色时，离线状态底下仍是一片绿，看起来就是「没生效」。
+        // 这里按状态色生成描边与淡底。
+        val bg = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = 99f * resources.displayMetrics.density
+            setColor((color and 0x00FFFFFF) or 0x1A000000)
+            setStroke(
+                (1 * resources.displayMetrics.density).toInt(),
+                (color and 0x00FFFFFF) or 0x55000000
+            )
+            setPadding(
+                (10 * resources.displayMetrics.density).toInt(),
+                (4 * resources.displayMetrics.density).toInt(),
+                (10 * resources.displayMetrics.density).toInt(),
+                (4 * resources.displayMetrics.density).toInt()
+            )
+        }
+        onlineStatePill.background = bg
+    }
+
     private fun applyRegionLabel() {
         if (!::profileRegion.isInitialized) return
         val info = Currency.current
-        val text = if (Currency.resolved) {
-            "地区：" + SteamCurrency.regionName(info.countryCode)
-        } else {
-            ""
+        val text = when {
+            // 登录失效时把原因写在原来的位置，而不是留空。
+            // 否则用户只看到「地区没了」，不知道是登录过期，还以为功能坏了。
+            authExpiredNotified -> "地区：登录已过期，请重新登录"
+            Currency.resolved -> "地区：" + SteamCurrency.regionName(info.countryCode)
+            else -> ""
         }
         profileRegion.text = text
         profileRegion.visibility = if (text.isBlank()) View.GONE else View.VISIBLE
+        if (authExpiredNotified && ::profileRegion.isInitialized) {
+            profileRegion.setTextColor(0xFFEF6461.toInt())
+        } else {
+            profileRegion.setTextColor(
+                androidx.core.content.ContextCompat.getColor(this, R.color.text_sub)
+            )
+        }
     }
 
     /** 库存页显示钱包余额；没取到时隐藏整行。 */
@@ -1617,7 +1780,38 @@ private fun cancelAddAccount() {
         // 取不到时也保留这一行并说明状态，而不是整块消失：
         // 整行隐藏会让用户以为功能没有实现，也看不出是数据没拉到还是没做。
         walletRow.visibility = View.VISIBLE
-        walletBalanceText.text = if (cents < 0) "—" else Currency.format(cents)
+        when {
+            authExpiredNotified -> {
+                walletBalanceText.text = "登录已过期"
+                walletBalanceText.setTextColor(0xFFEF6461.toInt())
+            }
+            cents < 0 -> {
+                walletBalanceText.text = "—"
+                walletBalanceText.setTextColor(
+                    androidx.core.content.ContextCompat.getColor(this, R.color.text)
+                )
+            }
+            walletVisible -> {
+                walletBalanceText.text = Currency.format(cents)
+                walletBalanceText.setTextColor(
+                    androidx.core.content.ContextCompat.getColor(this, R.color.text)
+                )
+            }
+            else -> {
+                // 隐藏态：不显示具体金额，但仍要让人看出「这里有数值」。
+                // 用固定长度的圆点占位，宽度接近真实金额，避免切换时布局跳动。
+                walletBalanceText.text = "••••"
+                walletBalanceText.setTextColor(
+                    androidx.core.content.ContextCompat.getColor(this, R.color.text_sub)
+                )
+            }
+        }
+        // 图标随状态切换：可见时是睁眼，隐藏时是闭眼（带斜杠）。
+        if (::walletToggle.isInitialized) {
+            walletToggle.setImageResource(
+                if (walletVisible) R.drawable.ic_eye_visible else R.drawable.ic_eye_hidden
+            )
+        }
     }
 
     /**
@@ -1874,8 +2068,27 @@ private fun cancelAddAccount() {
                 Diagnostics.logFailure("拉取库存", e)
                 withContext(Dispatchers.Main) {
                     if (requestId == inventoryRequestId && requestSteamId == steamId) {
-                        statsView.text = e.message ?: "库存拉取失败"
-                        if (!silent) toast(e.message ?: "库存拉取失败")
+                        // 明确告诉用户「下面这份不是最新库存」。
+                        // 此前只覆盖一行错误文字，列表里仍是旧数据，
+                        // 已经卖掉的卡照样显示、照样能勾选，极易误操作。
+                        // 把网络异常翻译成能指导操作的句子。
+                        // 直接甩 Java 异常类名（如 UnknownHostException）等于没说，
+                        // 用户既不知道原因，也不知道该开加速器还是重登。
+                        val reason = when (e) {
+                            is java.net.UnknownHostException,
+                            is java.net.ConnectException,
+                            is java.net.SocketTimeoutException,
+                            is java.io.InterruptedIOException ->
+                                "连不上 Steam，请检查网络或加速器"
+                            is javax.net.ssl.SSLException ->
+                                "连接被中断，请检查加速器节点是否稳定"
+                            else -> e.message ?: "库存拉取失败"
+                        }
+                        Diagnostics.log(
+                            "拉取库存 · 失败类型 ${e.javaClass.simpleName}"
+                        )
+                        statsView.text = "库存拉取失败（$reason）· 下方为上次数据"
+                        if (!silent) toast(reason)
                     }
                 }
             } finally {
@@ -2366,24 +2579,20 @@ private fun cancelAddAccount() {
         // 手势分工，解决「滚到底后继续上划却把面板划走」的问题：
         // 内容没滚到顶部时，面板不接管拖拽，手势全部交给 ScrollView；
         // 只有当内容已经在顶部、用户继续往下拽，才允许面板跟随手指并关闭。
+        // 固定面板高度为屏幕的 85%，而不是让 BottomSheet 随内容伸缩。
+        // 之前用 wrap_content + 代码动态限高，反复失败：面板会被撑到内容全高，
+        // 超出部分（含底部按钮）被裁掉，滚动区域也拿不到。
+        // 高度确定后，ScrollView 必定有可滚动空间，能一路滑到「知道了」。
+        val dm = resources.displayMetrics
+        val sheetHeight = (dm.heightPixels * 0.85f).toInt()
+        view.layoutParams = view.layoutParams?.apply { height = sheetHeight }
+
         val scroll = findScrollView(view)
         sheet.behavior?.isHideable = true
         sheet.behavior?.skipCollapsed = true
         if (scroll != null) {
-            // 给内容高度设上限（屏幕的 82%）：内容再长也留出顶部空间，
-            // 并且让 ScrollView 真正获得可滚动区域，底部按钮才能滚到。
-            // 不加这一条时，面板会被撑到内容全高，超出屏幕的部分被裁掉。
-            val dm = resources.displayMetrics
-            val maxH = (dm.heightPixels * 0.82f).toInt()
-            // 内容较短时保持自适应高度，只有内容超过上限才限制并允许滚动。
-            // 直接写死高度会让短内容底部留出一大片空白。
-            scroll.post {
-                val contentH = scroll.getChildAt(0)?.height ?: 0
-                if (contentH > maxH) {
-                    scroll.layoutParams = scroll.layoutParams.apply { height = maxH }
-                    scroll.requestLayout()
-                }
-            }
+            // 手势分工：内容没到顶时，拖拽全部交给 ScrollView；
+            // 只有内容已在顶部、继续下拉，才允许面板跟随手指关闭。
             sheet.behavior?.isDraggable = false
             scroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
                 sheet.behavior?.isDraggable = scrollY <= 0

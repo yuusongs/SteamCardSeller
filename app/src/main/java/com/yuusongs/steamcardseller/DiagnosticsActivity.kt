@@ -38,27 +38,57 @@ class DiagnosticsActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.diagnosticsClear).setOnClickListener {
             // 清空不可撤销，且按钮就在页面上容易误触，先二次确认。
-            AlertDialog.Builder(this, R.style.DarkDialog)
-                .setTitle("清空诊断日志？")
-                .setMessage("将删除本机已记录的全部诊断日志，且无法恢复。\n" +
-                    "如果正准备反馈问题，建议先导出报告再清空。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("清空", null)
-                .show()
-                .also { dlg ->
-                    dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(0xFFEF6461.toInt())
-                    dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
-                        Diagnostics.clear(this)
-                        toast("已清空")
-                        dlg.dismiss()
-                        refresh()
-                    }
-                }
+            // 用自定义布局而不是 AlertDialog 标题模板：模板的标题区顶部留白过大，
+            // 且 dialogPreferredPadding 只影响左右，改不出想要的效果。
+            showConfirmDialog(
+                title = "清空诊断日志？",
+                message = "将删除本机已记录的全部诊断日志，且无法恢复。\n" +
+                    "如果正准备反馈问题，建议先导出报告再清空。",
+                positiveText = "清空",
+                positiveColor = 0xFFEF6461.toInt()
+            ) {
+                Diagnostics.clear(this)
+                toast("已清空")
+                refresh()
+            }
         }
 
         findViewById<android.view.View>(R.id.diagnosticsExportRow).setOnClickListener { exportReport() }
 
         refresh()
+    }
+
+    /**
+     * 应用内统一的确认弹窗。
+     *
+     * 不使用 AlertDialog 的标题模板，原因：
+     * 1) 该模板在标题上方自带较大留白，且只能通过 dialogPreferredPadding 调，
+     *    而那个属性只作用于左右，于是「左右变窄、上下依旧很宽」；
+     * 2) 按钮颜色要单独取 Button 再设置，不如直接写在布局里。
+     */
+    private fun showConfirmDialog(
+        title: String,
+        message: String,
+        positiveText: String,
+        positiveColor: Int,
+        onConfirm: () -> Unit
+    ) {
+        val view = layoutInflater.inflate(R.layout.dialog_confirm, null)
+        view.findViewById<TextView>(R.id.confirmDialogTitle).text = title
+        view.findViewById<TextView>(R.id.confirmDialogMessage).text = message
+        val positive = view.findViewById<Button>(R.id.confirmDialogPositive)
+        positive.text = positiveText
+        positive.setTextColor(positiveColor)
+
+        val dialog = AlertDialog.Builder(this, R.style.DarkDialog_Transparent)
+            .setView(view)
+            .create()
+        view.findViewById<Button>(R.id.confirmDialogNegative).setOnClickListener { dialog.dismiss() }
+        positive.setOnClickListener {
+            dialog.dismiss()
+            onConfirm()
+        }
+        dialog.show()
     }
 
     private fun refresh() {
@@ -124,7 +154,8 @@ class DiagnosticsActivity : AppCompatActivity() {
             setPadding(0, dp(12), 0, 0)
         })
 
-        AlertDialog.Builder(this, R.style.DarkDialog)
+        // 正文较长，用一个略宽松的样式：只轻微上移，避免文字贴边。
+        AlertDialog.Builder(this, R.style.DarkDialog_Roomier)
             .setView(content)
             .setNegativeButton("取消", null)
             .setPositiveButton("继续导出") { _, _ -> doExport(files) }

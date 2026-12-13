@@ -11,8 +11,25 @@ import java.util.concurrent.TimeUnit
 data class SteamProfile(
     val steamId: String,
     val nickname: String,
-    val avatarUrl: String
-)
+    val avatarUrl: String,
+    /**
+     * Steam 在线状态，取自资料页 XML 的 <onlineState>：
+     * offline / online / in-game。空串表示没取到（资料私密或请求失败）。
+     * 这是 Steam 官方数据，不做本地推测。
+     */
+    val onlineState: String = "",
+    /** Steam 给出的状态文案（<stateMessage>），如「离线」「游戏中」。 */
+    val stateMessage: String = ""
+) {
+    /** 界面展示用的状态文案；取不到时返回空串，由调用方决定是否隐藏。 */
+    val displayState: String
+        get() = when (onlineState) {
+            "offline" -> "离线"
+            "online" -> "在线"
+            "in-game" -> stateMessage.ifBlank { "游戏中" }
+            else -> stateMessage
+        }
+}
 
 /** 一张可交易集换式卡牌 */
 data class CardItem(
@@ -238,6 +255,8 @@ class SteamApi(private val cookies: String) {
 
         var nickname = ""
         var avatar = ""
+        var onlineState = ""
+        var stateMessage = ""
         try {
             val res = getRaw("https://steamcommunity.com/profiles/$steamId/?xml=1", withCookie = true)
             if (res.code == 200 && !res.body.contains("<error>")) {
@@ -245,6 +264,11 @@ class SteamApi(private val cookies: String) {
                     ?.groupValues?.getOrNull(1)?.let { nickname = it.trim() }
                 Regex("<avatarFull><!\\[CDATA\\[(.*?)]]></avatarFull>").find(res.body)
                     ?.groupValues?.getOrNull(1)?.let { avatar = it.trim() }
+                // 实时在线状态与状态文案同样在这个 XML 里，不需要额外请求。
+                Regex("<onlineState>(.*?)</onlineState>").find(res.body)
+                    ?.groupValues?.getOrNull(1)?.let { onlineState = it.trim() }
+                Regex("<stateMessage><!\\[CDATA\\[(.*?)]]></stateMessage>").find(res.body)
+                    ?.groupValues?.getOrNull(1)?.let { stateMessage = it.trim() }
             }
         } catch (_: Exception) {}
 
@@ -275,7 +299,9 @@ class SteamApi(private val cookies: String) {
         return SteamProfile(
             steamId = steamId,
             nickname = nickname.ifBlank { "Steam 玩家" },
-            avatarUrl = avatar
+            avatarUrl = avatar,
+            onlineState = onlineState,
+            stateMessage = stateMessage
         )
     }
 
@@ -336,12 +362,25 @@ class SteamApi(private val cookies: String) {
             val trimmed = finalRes.body.trim()
             if (trimmed.isEmpty() || trimmed == "null") {
                 if (page == 1) {
-                    throw IllegalStateException("Steam 返回了空库存数据（HTTP ${finalRes.code}），可能是当前代理 IP 被限流，请切换节点重试")
+                    // 最常见的成因依次是：没有可用的加速器/代理导致连到了错误的节点、
+                    // 出口 IP 被 Steam 暂时限制、以及登录态异常。
+                    // 此前只写「IP 被限流」，会把绝大多数「没挂加速器」的用户误导去
+                    // 换节点或重新登录，白白折腾。
+                    throw IllegalStateException(
+                        "无法从 Steam 获取库存数据（HTTP ${finalRes.code}）。" +
+                            "请先确认已开启加速器或代理且节点可用；" +
+                            "若已开启仍失败，再尝试更换节点，或稍等几分钟后重试"
+                    )
                 }
                 break
             }
             if (!trimmed.startsWith("{")) {
-                throw IllegalStateException("Steam 返回了非 JSON 响应（HTTP ${finalRes.code}），请检查网络或重新登录")
+                // 返回了内容但不是 JSON，通常是代理返回了错误页或被中间设备改写。
+                // 与「登录失效」无关，不应引导用户重新登录。
+                throw IllegalStateException(
+                    "Steam 返回的内容无法识别（HTTP ${finalRes.code}）。" +
+                        "多为网络链路或加速器节点异常，请检查加速器后重试"
+                )
             }
 
             val json = JSONObject(trimmed)
@@ -665,11 +704,27 @@ class SteamApi(private val cookies: String) {
         val res = try {
             getRaw(url, referer = "https://steamcommunity.com/market/", withCookie = false)
         } catch (e: Exception) {
-            lastPriceError = "网络异常 ${e.javaClass.simpleName}: ${e.message}"
+            // 具体异常类型对用户没有意义，重要的是「该怎么办」。
+            // 连不上、超时、DNS 失败，绝大多数是没开加速器或节点不可用。
+            lastPriceError = when (e) {
+                is java.net.UnknownHostException,
+                is java.net.ConnectException,
+                is java.net.SocketTimeoutException,
+                is java.io.InterruptedIOException ->
+                    "连不上 Steam，请检查加速器或网络"
+                is javax.net.ssl.SSLException -> "连接被中断，请检查加速器节点是否稳定"
+                else -> "网络异常，请检查加速器或网络"
+            }
+            Diagnostics.log("价格查询 · 网络异常 · ${e.javaClass.simpleName}")
             return null
         }
         if (res.code != 200) {
-            lastPriceError = "HTTP ${res.code}"
+            lastPriceError = when {
+                res.code == 429 -> "请求过于频繁，稍后再试"
+                res.code in 500..599 -> "Steam 服务器繁忙"
+                res.code == 401 || res.code == 403 -> "登录已过期"
+                else -> "请求失败（HTTP ${res.code}）"
+            }
             return null
         }
         val t = res.body.trim()

@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  高度由代码按屏幕比例设定上限（见 showConfirmHelp）。
-  纯 wrap_content 时 BottomSheet 会把面板撑到内容的全高，
-  超出屏幕的部分连同底部按钮一起被裁掉，ScrollView 也拿不到可滚动空间，
-  表现就是「拉不到最底下，要先把内容拽回顶部再往下滑」。
+  高度用 match_parent，由 BottomSheet 的父容器决定（代码里固定为屏幕 85%）。
+
+  之前用 wrap_content 并试图在代码里动态限高，反复失败：
+  BottomSheet 会先把面板撑到内容全高，超出屏幕的部分连同底部按钮一起被裁掉，
+  ScrollView 拿不到可滚动区域，表现就是「拉不到最底下」。
+  固定高度最稳：面板高度确定，ScrollView 一定有可滚动空间。
 -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content"
+    android:layout_height="match_parent"
     android:background="@color/surface"
     android:paddingStart="22dp"
     android:paddingTop="10dp"

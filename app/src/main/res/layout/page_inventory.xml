@@ -59,10 +59,12 @@
         </LinearLayout>
 
         <TextView
+            android:id="@+id/onlineStatePill"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_pill_green"
-            android:text="在线"
+            android:visibility="gone"
+            android:text=""
             android:textColor="@color/accent"
             android:textSize="11sp" />
 
@@ -90,6 +92,18 @@
             android:text="钱包"
             android:textColor="@color/text_sub"
             android:textSize="13sp" />
+
+        <!-- 隐藏/显示余额：与登录页密码框的眼睛图标一致，便于辨认 -->
+        <ImageButton
+            android:id="@+id/walletToggle"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:layout_marginStart="2dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="显示或隐藏钱包余额"
+            android:padding="7dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_eye_visible" />
 
         <TextView
             android:id="@+id/walletBalanceText"
