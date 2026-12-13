@@ -397,7 +397,7 @@ object Redactor {
     }
 
     private val rules: List<Pair<Regex, (MatchResult) -> String>> = listOf(
-        Regex("(?i)(steamLoginSecure|sessionid|refresh_token|identity_secret|access_token|cookie|authorization)\\s*[=:]\\s*[^\\s,;&\"']+") to { m ->
+        Regex("(?i)(steamLoginSecure|steamRefresh_steam|steamCountry|sessionid|refresh_token|identity_secret|access_token|cookie|authorization)\\s*[=:]\\s*[^\\s,;&\"']+") to { m ->
             m.groupValues.getOrNull(1)?.plus("=***") ?: "***"
         },
         Regex("(?<!\\d)7656119\\d{10}(?!\\d)") to { "***" },

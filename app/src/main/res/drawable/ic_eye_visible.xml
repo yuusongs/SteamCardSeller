@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 眼睛（显示密码）：轮廓 + 瞳孔 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="#8A8F98">
+
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,5.5c-4.4,0 -8.1,2.8 -9.6,6.5c1.5,3.7 5.2,6.5 9.6,6.5s8.1,-2.8 9.6,-6.5C20.1,8.3 16.4,5.5 12,5.5zM12,16.2c-2.3,0 -4.2,-1.9 -4.2,-4.2S9.7,7.8 12,7.8s4.2,1.9 4.2,4.2S14.3,16.2 12,16.2z" />
+
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,10.6m-1.8,0a1.8,1.8 0 1,0 3.6,0a1.8,1.8 0 1,0 -3.6,0" />
+</vector>

@@ -68,6 +68,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var qrCopy: Button
     private lateinit var accountInput: EditText
     private lateinit var passwordInput: EditText
+    private lateinit var passwordToggle: android.widget.ImageButton
+    /** 密码当前是否以明文显示。 */
+    private var passwordVisible = false
     private lateinit var guardInput: EditText
     private lateinit var guardHint: TextView
     private lateinit var loginBtn: Button
@@ -90,6 +93,26 @@ class MainActivity : AppCompatActivity() {
     private lateinit var walletBalanceText: TextView
     /** 正在刷新资料，防止连点重复请求。 */
     private var profileRefreshing = false
+    /**
+     * 本次登录的发起方式。
+     *
+     * 不能靠 credSession 是否为 null 判断：它在流程中间会被清空，
+     * 清空之后再判断就一律显示成「扫码」，与实际不符。
+     * 扫码与账号密码最终都走同一套轮询（用户可能都是点 App 批准），
+     * 但发起点不同，排查时需要能区分。
+     */
+    private var loginMethodLabel = ""
+
+    /** 本次登录是否由 Steam App 里的「批准」完成（而非输入验证码）。 */
+    private var approvedInApp = false
+
+    /** 本次登录过程中是否提交过验证码。 */
+    private var guardCodeSubmitted = false
+
+    /** 登录失效提示只弹一次，避免批量操作时反复打扰。 */
+    private var authExpiredNotified = false
+    /** 正在静默续期，避免多个 401 并发触发重复续期。 */
+    private var authRefreshInFlight = false
     private lateinit var normalOptions: LinearLayout
     private lateinit var foilOptions: LinearLayout
     private lateinit var filterAll: TextView
@@ -340,8 +363,14 @@ class MainActivity : AppCompatActivity() {
     private fun applyAccount(account: StoredAccount, refresh: Boolean = true) {
         try {
             applyAccountInternal(account, refresh)
-        } catch (_: Exception) {
+            Diagnostics.log(
+                "切换账号 · 完成（刷新=${if (refresh) "是" else "否"}）"
+            )
+        } catch (e: Exception) {
             // Never let a storage/Keystore failure crash the app; fall back to the login page.
+            // 但必须留痕：这里一旦失败就会被退回登录页，
+            // 不记录的话用户只会看到「突然要重新登录」，无从判断是凭据损坏还是别的原因。
+            Diagnostics.logFailure("切换账号 · 失败并退回登录页", e)
             loadingAccount = false
             resetSessionForLogin()
         }
@@ -378,7 +407,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             account
         }
-        api = SteamApi(cookies)
+        api = SteamApi(cookies).also { it.onAuthExpired = { handleAuthExpired() } }
         // 登记本账号的真实敏感值，写日志前会逐字替换成 ***
         registerSensitiveValues()
 
@@ -562,7 +591,7 @@ private fun cancelAddAccount() {
             refreshToken = account.refreshToken
             accountName = account.accountName
             currentAccount = account
-            api = SteamApi(account.cookies)
+            api = SteamApi(account.cookies).also { it.onAuthExpired = { handleAuthExpired() } }
             persistCurrentAccount()
             loadingAccount = false
         }
@@ -630,6 +659,25 @@ private fun cancelAddAccount() {
         qrCopy = findViewById(R.id.qrCopy)
         accountInput = findViewById(R.id.accountInput)
         passwordInput = findViewById(R.id.passwordInput)
+        passwordToggle = findViewById(R.id.passwordToggle)
+        // 显示/隐藏密码：切换 inputType 会重置光标位置与字体，需要手动恢复到末尾，
+        // 否则用户输入到一半点一下「眼睛」，光标会跳回开头。
+        passwordToggle.setOnClickListener {
+            passwordVisible = !passwordVisible
+            val sel = passwordInput.selectionEnd.coerceAtLeast(0)
+            passwordInput.inputType = if (passwordVisible) {
+                android.text.InputType.TYPE_CLASS_TEXT or
+                    android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            } else {
+                android.text.InputType.TYPE_CLASS_TEXT or
+                    android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            passwordInput.setSelection(sel.coerceAtMost(passwordInput.text.length))
+            passwordToggle.setImageResource(
+                if (passwordVisible) R.drawable.ic_eye_visible else R.drawable.ic_eye_hidden
+            )
+            Diagnostics.log(if (passwordVisible) "点击 · 显示密码" else "点击 · 隐藏密码")
+        }
         guardInput = findViewById(R.id.guardInput)
         guardHint = findViewById(R.id.guardHint)
         loginBtn = findViewById(R.id.loginBtn)
@@ -1050,18 +1098,37 @@ private fun cancelAddAccount() {
         val secure = map["steamLoginSecure"] ?: return
         val id = URLDecoder.decode(secure, "UTF-8").substringBefore("||")
         if (id.isBlank()) return
+        // steamRefresh_steam 在 login.steampowered.com 域下，与社区 Cookie 不同域，
+        // 必须单独取一次，否则拿不到长期续期凭据，Cookie 到期只能重新登录。
+        val refreshCookie = runCatching {
+            CookieManager.getInstance().getCookie("https://login.steampowered.com")
+        }.getOrNull()
+        val refreshPair = refreshCookie
+            ?.split("; ")
+            ?.firstOrNull { it.startsWith("steamRefresh_steam=") }
         val newSessionId = map["sessionid"]?.takeIf { it.isNotBlank() }
             ?: UUID.randomUUID().toString().replace("-", "")
+        // 把长期续期凭据并入保存的 Cookie 串；已存在则不重复追加。
+        val fullCookie = if (refreshPair != null && !cookie.contains("steamRefresh_steam=")) {
+            "$cookie; $refreshPair"
+        } else {
+            cookie
+        }
         // 内容没有变得更完整就不重复写盘。
-        val changed = id != steamId || newSessionId != sessionId || cookie.length > cookies.length
+        val changed = id != steamId || newSessionId != sessionId || fullCookie.length > cookies.length
         if (!changed) return
         sessionId = newSessionId
-        cookies = cookie
+        cookies = fullCookie
         cm.flush()
-        saveLogin(SteamAuth.LoginTokens(id, sessionId, cookie, "", ""))
+        saveLogin(SteamAuth.LoginTokens(id, sessionId, fullCookie, "", ""))
     }
 
     private fun startQrLogin() {
+        // 显式标记发起点：扫码与账号密码最终都走同一套轮询，
+        // 但排查时需要知道用户是从哪条路进来的。
+        loginMethodLabel = "扫码"
+        guardCodeSubmitted = false
+        approvedInApp = false
         authJob?.cancel()
         qrSession = null
         qrImage.setImageResource(android.R.color.transparent)
@@ -1120,15 +1187,99 @@ private fun cancelAddAccount() {
         }
         pendingAccount = account
         prefs().edit().putString("lastAccount", account).apply()
+        loginMethodLabel = "账号密码"
+        guardCodeSubmitted = false
+        approvedInApp = false
+        // 只记「是否已填验证码」，不记账号与密码本身。
+        Diagnostics.log(
+            "登录 · 开始账号密码认证 · 是否带验证码=${code.isNotBlank()} · " +
+                "已有会话=${credSession != null}"
+        )
         loginBtn.isEnabled = false
         loginStatus.text = "正在连接 Steam…"
+        // 已经在轮询（等 App 批准）时，提交验证码不必另起任务：
+        // 那样会打断正在等待的会话。这里直接补交验证码，
+        // 让原本的轮询继续跑，两条路径谁先成功谁就用。
+        // 只要还有未完成的认证会话，就一律复用它补交验证码，不看协程是否还活着。
+        // 原先用 authJob.isActive 判断：一旦轮询协程因为任何原因结束，
+        // 这里就会走到下面的「重新登录」分支，把会话整个作废，
+        // 用户粘贴令牌后又被推一次批准请求，来回打转。
+        val pendingSession = credSession
+        if (pendingSession != null && code.isNotBlank() &&
+            (pendingSession.guardTypes.contains(2) || pendingSession.guardTypes.contains(3))
+        ) {
+            loginBtn.isEnabled = false
+            loginBtn.text = "正在提交验证码…"
+            lifecycleScope.launch {
+                try {
+                    val codeType = if (pendingSession.guardTypes.contains(3)) 3 else 2
+                    guardCodeSubmitted = true
+                    Diagnostics.log("登录 · 提交验证码（轮询进行中）· 类型 $codeType")
+                    withContext(Dispatchers.IO) {
+                        SteamAuth.submitGuardCode(
+                            pendingSession.clientId, pendingSession.steamId, code, codeType
+                        )
+                    }
+                    Diagnostics.log("登录 · 验证码已提交，等待会话状态")
+                    loginStatus.text = "验证码已提交，正在登录…"
+                    // 若原轮询已不在运行，补交验证码后必须重新接管等待，
+                    // 否则码提交对了也没人去取会话结果。
+                    if (authJob?.isActive != true) {
+                        authJob = lifecycleScope.launch {
+                            try {
+                                pollAndFinish(
+                                    pendingSession.clientId, pendingSession.requestId,
+                                    account, pendingSession.intervalSec
+                                )
+                            } catch (e: Exception) {
+                                Diagnostics.logFailure("登录 Steam（等待会话）", e)
+                                loginStatus.text = e.message ?: "登录失败"
+                                loginBtn.isEnabled = true
+                                loginBtn.text = "登录 Steam"
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    Diagnostics.logFailure("登录 Steam（提交验证码）", e)
+                    loginStatus.text = e.message ?: "验证码提交失败"
+                    loginBtn.isEnabled = true
+                    loginBtn.text = "提交验证码并登录"
+                }
+            }
+            return
+        }
         authJob?.cancel()
         authJob = lifecycleScope.launch {
             try {
+                // 已经在等验证码时，不要再走一次账号密码认证：
+                // 那会让 Steam 把这次当成新的登录尝试（可能触发节流），
+                // 也会丢掉已有的 clientId / requestId。直接复用会话补交验证码即可。
+                val existing = credSession
+                if (existing != null && code.isNotBlank() &&
+                    (existing.guardTypes.contains(2) || existing.guardTypes.contains(3))
+                ) {
+                    loginBtn.text = "正在提交验证码…"
+                    val codeType = if (existing.guardTypes.contains(3)) 3 else 2
+                    Diagnostics.log(
+                        "登录 · 提交验证码 · 类型 $codeType · 长度 ${code.length} · " +
+                            "是否纯数字 ${code.all { it.isDigit() }}"
+                    )
+                    withContext(Dispatchers.IO) {
+                        SteamAuth.submitGuardCode(existing.clientId, existing.steamId, code, codeType)
+                    }
+                    Diagnostics.log("登录 · 验证码已通过 Steam 校验，开始等待会话状态")
+                    pollAndFinish(existing.clientId, existing.requestId, account, existing.intervalSec)
+                    return@launch
+                }
+
                 val session = withContext(Dispatchers.IO) {
                     SteamAuth.beginCredentialsSession(account, password)
                 }
                 credSession = session
+                // 三种二次验证来源：
+                //   2 = 邮箱验证码、3 = 手机令牌 5 位码、4 = 手机 App 一键确认。
+                // 只有前两种需要用户输入，且仅在「还没输入过」时才要输入框；
+                // 没有绑定任何验证方式（三者都没有）的账号会直接进入轮询。
                 val hasCodeGuard = session.guardTypes.any { it == 2 || it == 3 }
                 if (hasCodeGuard && code.isBlank()) {
                     guardInput.visibility = View.VISIBLE
@@ -1141,9 +1292,18 @@ private fun cancelAddAccount() {
                     loginStatus.text = "需要二次验证"
                     loginBtn.text = "提交验证码并登录"
                     loginBtn.isEnabled = true
+                    // 关键：不能停在这里等用户输码。
+                    // 发起账号密码登录时 Steam 会同时推一条「是否批准登录」到手机 App，
+                    // 用户在 App 里点批准后会话其实已经可用，不需要验证码。
+                    // 此前这里直接 return，等于放弃了这条路径，用户批准后界面毫无反应。
+                    Diagnostics.log("登录 · 等待验证码的同时启动后台轮询（兼容 App 批准）")
+                    pollAndFinish(
+                        session.clientId, session.requestId, account, session.intervalSec
+                    )
                     return@launch
                 }
                 if (code.isNotBlank()) {
+                    guardCodeSubmitted = true
                     val codeType = if (session.guardTypes.contains(3)) 3 else 2
                     withContext(Dispatchers.IO) {
                         SteamAuth.submitGuardCode(session.clientId, session.steamId, code, codeType)
@@ -1154,11 +1314,38 @@ private fun cancelAddAccount() {
                 loginBtn.text = "正在登录…"
                 pollAndFinish(session.clientId, session.requestId, account, session.intervalSec)
             } catch (e: Exception) {
-                Diagnostics.logFailure("登录 Steam", e)
+                // 账号密码登录失败必须留痕：错误码（如 87 节流）是判断
+                // 「该等一会儿」还是「密码错了」的唯一依据，只写在界面上会随页面刷新丢失。
+                Diagnostics.logFailure("登录 Steam（账号密码）", e)
+                Diagnostics.log("登录失败 · 账号密码 · 原因：${e.message ?: "未知"}")
                 onLoginFailed()
-                loginStatus.text = e.message ?: "登录失败，请稍后重试"
-                loginBtn.text = "登录 Steam"
-                loginBtn.isEnabled = true
+                val msg = e.message ?: "登录失败，请稍后重试"
+                // 验证码相关失败不要清空已输入的账号密码，但要把验证码框清空，
+                // 让用户重新输入最新的 5 位码——旧码已经作废，留着只会再错一次。
+                if (msg.contains("验证码") || msg.contains("令牌")) {
+                    guardInput.setText("")
+                    guardInput.visibility = View.VISIBLE
+                    guardHint.visibility = View.VISIBLE
+                    guardHint.text = "验证码不正确或已过期，请输入当前最新的 5 位数字"
+                }
+                loginStatus.text = msg
+                // 被 Steam 节流时继续点击只会延长封锁，直接锁住按钮让用户等待。
+                if (msg.contains("频繁") || msg.contains("限流")) {
+                    loginBtn.text = "登录 Steam"
+                    loginBtn.isEnabled = false
+                    authJob = lifecycleScope.launch {
+                        for (sec in 30 downTo 1) {
+                            loginBtn.text = "请稍候 ${sec}s"
+                            delay(1000)
+                        }
+                        loginBtn.text = "登录 Steam"
+                        loginBtn.isEnabled = true
+                        loginStatus.text = "可以再次尝试，或改用扫码登录"
+                    }
+                } else {
+                    loginBtn.text = "登录 Steam"
+                    loginBtn.isEnabled = true
+                }
             }
         }
     }
@@ -1173,8 +1360,22 @@ private fun cancelAddAccount() {
         var cid = clientId
         var rid = requestId
         val waitMs = (intervalSec.coerceIn(2f, 8f) * 1000).toLong()
-        repeat(100) {
-            val result = withContext(Dispatchers.IO) { SteamAuth.pollStatus(cid, rid) }
+        // 按时长等待，不按次数：原先 100 次的写法在间隔 8 秒时约 13 分钟就放弃，
+        // 用户去拿手机、批准、再切回来常常超过这个窗口，表现为「批准了却没反应」。
+        // 这里给到 30 分钟，足够覆盖正常操作与短暂离开。
+        val deadline = System.currentTimeMillis() + 30 * 60 * 1000L
+        Diagnostics.log("登录 · 开始等待会话状态（间隔 ${waitMs}ms，最长 30 分钟）")
+        var attempt = 0
+        while (System.currentTimeMillis() < deadline) {
+            attempt++
+            val result = try {
+                withContext(Dispatchers.IO) { SteamAuth.pollStatus(cid, rid) }
+            } catch (e: Exception) {
+                // 轮询本身失败（如会话过期 error 27）必须留痕，
+                // 否则界面上只看到「没反应」，日志里一条都没有。
+                Diagnostics.log("登录 · 轮询第 ${attempt + 1} 次失败：${e.message ?: "未知"}")
+                throw e
+            }
             if (result.newClientId != 0L) cid = result.newClientId
             // Steam 会在会话空闲时轮换 challenge URL。扫码登录必须保持二维码稳定，
             // 否则用户刚截的图会作废；只有用户主动点刷新时才允许换码。
@@ -1183,6 +1384,10 @@ private fun cancelAddAccount() {
                 withContext(Dispatchers.Main) { renderQr(result.newChallengeUrl) }
             }
             if (result.refreshToken.isNotBlank()) {
+                // 走到这里说明会话已就绪。若整个过程没有提交过验证码，
+                // 那就是用户在手机 App 里点了批准——记录下来便于解释
+                // 「为什么没输码也登录成功」。
+                approvedInApp = !guardCodeSubmitted
                 val name = expectedAccount.ifBlank { result.accountName }
                 val tokens = withContext(Dispatchers.IO) {
                     SteamAuth.finalizeToCookies(result.refreshToken, name)
@@ -1194,7 +1399,7 @@ private fun cancelAddAccount() {
         }
         // 走到这里说明用户始终没有批准登录（常见于扫码后点了取消、
         // 或在手机上迟迟未确认）。这也属于「进不去应用」的形态，需要留痕。
-        Diagnostics.log("登录失败 · 扫码后未确认，等待超时")
+        Diagnostics.log("登录失败 · 等待确认超时（共轮询 $attempt 次）")
         onLoginFailed()
         throw IllegalStateException("登录等待超时，请刷新二维码或重新登录")
     }
@@ -1206,7 +1411,27 @@ private fun cancelAddAccount() {
             toast("Steam 返回了无法识别的账号信息，请重新登录")
             return
         }
-        Diagnostics.log("登录成功 · 方式=Steam 认证")
+        // 重新登录成功后清除失效标记，后续再遇到 401 才会重新提示。
+        authExpiredNotified = false
+        // 用显式记录的发起方式，不靠 credSession 猜。
+        // 旧写法在 credSession 被清空后一律判成「扫码」，与实际发起路径不符。
+        val loginMethod = loginMethodLabel.ifBlank { "扫码" }
+        // 会话已完成，清掉暂存的认证会话，避免下次登录误用旧 clientId。
+        credSession = null
+        // 记录实际的登录方式与凭据状态（只记存在与否，不记内容）。
+        // 「是否含续期凭据」直接决定后续会不会被踢下线，是最需要留痕的一项。
+        // 注意要查 tokens.cookies 而不是成员变量 cookies：
+        // 成员变量要到下面才赋值，那时查到的还是上一个账号的旧值。
+        val hasRefresh = tokens.cookies.contains("steamRefresh_steam=")
+        // 补充「是否用了 App 批准」：扫码和账号密码都可能通过手机批准完成，
+        // 这一项能解释「为什么没输验证码也登录成功了」。
+        val viaApproval = approvedInApp
+        Diagnostics.log(
+            "登录成功 · 发起方式=$loginMethod" +
+                " · 完成途径=${if (viaApproval) "手机批准" else "验证码或免验证"}" +
+                " · 含续期凭据=${if (hasRefresh) "是" else "否"}"
+        )
+        approvedInApp = false
         loginFailExported = false
         addAccountBackup = null
         loginBackBar.visibility = android.view.View.GONE
@@ -1214,11 +1439,13 @@ private fun cancelAddAccount() {
         loadPendingAssets(tokens.steamId)
         sessionId = tokens.sessionId
         cookies = tokens.cookies
-        refreshToken = tokens.refreshToken
-        accountName = tokens.accountName
+        // 扫码登录不带 refreshToken（该值由凭据接口下发），此时不要用空串
+        // 覆盖掉已有值——续期链路在拿不到 steamRefresh_steam 时会退回用它。
+        if (tokens.refreshToken.isNotBlank()) refreshToken = tokens.refreshToken
+        if (tokens.accountName.isNotBlank()) accountName = tokens.accountName
         currentAccount = currentAccount?.takeIf { it.steamId == steamId }
         persistCurrentAccount()
-        api = SteamApi(cookies)
+        api = SteamApi(cookies).also { it.onAuthExpired = { handleAuthExpired() } }
         loginBtn.isEnabled = true
         loginBtn.text = "登录 Steam"
         showMain()
@@ -1245,13 +1472,26 @@ private fun cancelAddAccount() {
 
         lifecycleScope.launch {
             val cachedNickname = currentAccount?.nickname?.takeIf { it.isNotBlank() && it != "Steam 玩家" }
+            // 资料与账单信息并行拉取。
+            // 账单信息决定地区与钱包余额，登录后不主动取一次的话，
+            // 界面上这两块会一直空着，直到用户自己下拉/点更新才发现——
+            // 这不是性能取舍，而是漏了初始化，用户会以为功能坏了。
+            val pricingDeferred = async(Dispatchers.IO) {
+                runCatching { api?.fetchPricingConfig() }
+            }
             val profile = withContext(Dispatchers.IO) {
                 try {
-                    SteamApi(cookies).fetchProfile(requestSteamId)
+                    SteamApi(cookies).also { it.onAuthExpired = { handleAuthExpired() } }
+                        .fetchProfile(requestSteamId)
                 } catch (_: Exception) {
                     // 无网络或请求失败时保留已缓存的资料，不要退化成占位名称。
                     SteamProfile(requestSteamId, cachedNickname ?: "", "")
                 }
+            }
+            pricingDeferred.await()
+            if (requestSteamId == steamId) {
+                applyRegionLabel()
+                applyWalletBalance()
             }
             if (requestSteamId != steamId) return@launch
             val fetchedNickname = profile.nickname.takeIf { it.isNotBlank() && it != "Steam 玩家" }
@@ -1320,6 +1560,43 @@ private fun cancelAddAccount() {
         }
     }
 
+    /**
+     * 处理登录态失效。
+     *
+     * 触发来源可能是一次余额刷新、一次资料更新，或一次上架请求，
+     * 因此这里只做「标记 + 提示」，不主动跳转页面打断用户。
+     * 提示只弹一次，避免批量上架时连弹几十次。
+     */
+    private fun handleAuthExpired() {
+        // 先尝试静默续期：refresh 凭据有效期约半年，绝大多数情况下用户不该被打断。
+        // 续期是网络操作，不能放在主线程，也不能每次 401 都并发跑一遍。
+        if (authRefreshInFlight) return
+        if (authExpiredNotified) return
+        authRefreshInFlight = true
+        lifecycleScope.launch {
+            val renewed = withContext(Dispatchers.IO) {
+                runCatching { SteamAuth.refreshSession(cookies, refreshToken) }.getOrNull()
+            }
+            authRefreshInFlight = false
+            if (renewed.isNullOrBlank()) {
+                if (authExpiredNotified) return@launch
+                authExpiredNotified = true
+                toast("登录已过期，请到「我的」页退出后重新登录")
+                Diagnostics.log("登录态 · 续期失败，已提示用户重新登录")
+                return@launch
+            }
+            // 续期成功：换掉内存与落盘的 Cookie，重建接口实例，然后自动补一次刷新。
+            cookies = renewed
+            api = SteamApi(renewed).also { it.onAuthExpired = { handleAuthExpired() } }
+            persistCurrentAccount()
+            registerSensitiveValues()
+            Diagnostics.log("登录态 · 已静默续期成功")
+            applyRegionLabel()
+            applyWalletBalance()
+            refreshInventory(silent = true)
+        }
+    }
+
     /** 把当前地区显示到「我的」页昵称下方；未取到时整行隐藏而不是留一条空行。 */
     private fun applyRegionLabel() {
         if (!::profileRegion.isInitialized) return
@@ -1337,12 +1614,10 @@ private fun cancelAddAccount() {
     private fun applyWalletBalance() {
         if (!::walletRow.isInitialized) return
         val cents = Currency.walletBalanceCents
-        if (cents < 0) {
-            walletRow.visibility = View.GONE
-        } else {
-            walletRow.visibility = View.VISIBLE
-            walletBalanceText.text = Currency.format(cents)
-        }
+        // 取不到时也保留这一行并说明状态，而不是整块消失：
+        // 整行隐藏会让用户以为功能没有实现，也看不出是数据没拉到还是没做。
+        walletRow.visibility = View.VISIBLE
+        walletBalanceText.text = if (cents < 0) "—" else Currency.format(cents)
     }
 
     /**
@@ -1363,7 +1638,10 @@ private fun cancelAddAccount() {
             // 钱包余额归库存页的下拉刷新管，这里刻意不碰：
             // 两个入口各管各的，点了谁的更新就只更新谁负责的那部分。
             val profile = withContext(Dispatchers.IO) {
-                runCatching { SteamApi(cookies).fetchProfile(requestSteamId) }.getOrNull()
+                runCatching {
+                    SteamApi(cookies).also { it.onAuthExpired = { handleAuthExpired() } }
+                        .fetchProfile(requestSteamId)
+                }.getOrNull()
             }
             // 地区来自账单接口，单独取一次；该方法同时会更新余额字段，
             // 但「我的」页不读余额，所以不会在界面上串到库存页去。
@@ -1448,8 +1726,11 @@ private fun cancelAddAccount() {
     }
 
     private fun confirmLogout() {
+        credSession = null
         val remaining = accountStore.listAccounts().filterNot { it.steamId == steamId }
-        AlertDialog.Builder(this)
+        // 用应用内统一样式，否则会退回系统默认的亮色/方角对话框，
+        // 与深色卡片风格明显割裂。
+        AlertDialog.Builder(this, R.style.DarkDialog)
             .setTitle("退出当前账号？")
             .setMessage(
                 if (remaining.isEmpty()) {
@@ -1459,6 +1740,8 @@ private fun cancelAddAccount() {
                 }
             )
             .setNegativeButton("取消", null)
+            // 主要动作用红色：退出会清除本机登录状态，与「取消」在视觉上要能区分，
+            // 否则两个按钮同色，容易点错。
             .setPositiveButton("退出") { _, _ ->
                 if (steamId.isNotBlank()) accountStore.removeAccount(steamId)
                 if (remaining.isNotEmpty()) {
@@ -1469,6 +1752,10 @@ private fun cancelAddAccount() {
                 }
             }
             .show()
+            .also { dlg ->
+                dlg.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+                    ?.setTextColor(0xFFEF6461.toInt())
+            }
     }
 
     // ---------- 库存 ----------
@@ -2083,6 +2370,20 @@ private fun cancelAddAccount() {
         sheet.behavior?.isHideable = true
         sheet.behavior?.skipCollapsed = true
         if (scroll != null) {
+            // 给内容高度设上限（屏幕的 82%）：内容再长也留出顶部空间，
+            // 并且让 ScrollView 真正获得可滚动区域，底部按钮才能滚到。
+            // 不加这一条时，面板会被撑到内容全高，超出屏幕的部分被裁掉。
+            val dm = resources.displayMetrics
+            val maxH = (dm.heightPixels * 0.82f).toInt()
+            // 内容较短时保持自适应高度，只有内容超过上限才限制并允许滚动。
+            // 直接写死高度会让短内容底部留出一大片空白。
+            scroll.post {
+                val contentH = scroll.getChildAt(0)?.height ?: 0
+                if (contentH > maxH) {
+                    scroll.layoutParams = scroll.layoutParams.apply { height = maxH }
+                    scroll.requestLayout()
+                }
+            }
             sheet.behavior?.isDraggable = false
             scroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
                 sheet.behavior?.isDraggable = scrollY <= 0

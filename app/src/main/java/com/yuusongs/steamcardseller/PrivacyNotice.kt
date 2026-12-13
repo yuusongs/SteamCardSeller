@@ -31,7 +31,9 @@ object PrivacyNotice {
             return
         }
         val view = activity.layoutInflater.inflate(R.layout.dialog_privacy_notice, null)
-        val dialog = androidx.appcompat.app.AlertDialog.Builder(activity)
+        // 与其它弹窗统一样式；否则外层会套一层系统默认对话框背景，
+        // 在自定义布局外面露出方角与不同底色。
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(activity, R.style.DarkDialog)
             .setView(view)
             .setCancelable(false)
             .create()

@@ -25,6 +25,10 @@ object SteamAuth {
 
     private const val API = "https://api.steampowered.com/IAuthenticationService"
     private const val FINALIZE = "https://login.steampowered.com/jwt/finalizelogin"
+    /** 用 refresh token 换回一次性 transfer nonce 的接口。 */
+    private const val JWT_AJAX_REFRESH = "https://login.steampowered.com/jwt/ajaxrefresh"
+    /** 浏览器续期时持有的长效 Cookie（约 180 天），续期链路的入口凭据。 */
+    private const val COOKIE_REFRESH = "steamRefresh_steam"
     private const val UA =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
 
@@ -247,12 +251,7 @@ object SteamAuth {
         val f = parsePb(raw)
         val extMsg = f.str(8)
         if (er != 1) {
-            val hint = when (er) {
-                5 -> "账号或密码错误"
-                84 -> "尝试次数过多，Steam 暂时限流，请稍后再试"
-                else -> extMsg.ifBlank { "登录被拒绝（错误码 $er）" }
-            }
-            throw IllegalStateException(hint)
+            throw IllegalStateException(describeAuthError(er, extMsg))
         }
         val guardTypes = f.filter { it.num == 4 }.map { sub -> parsePb(sub.bytes).u64(1).toInt() }
         return CredSession(
@@ -265,6 +264,30 @@ object SteamAuth {
         )
     }
 
+    /**
+     * 把 Steam 的 EResult 错误码翻译成用户能理解的原因。
+     *
+     * 这些码是 Steam 内部枚举，不翻译就只能显示「登录被拒绝（错误码 87）」——
+     * 用户既不知道发生了什么，也不知道该等还是该改密码。
+     * 87 与 84 都是节流，但触发条件不同：84 是通用请求限流，
+     * 87 是账号级登录节流，多由短时间内反复尝试触发。
+     */
+    private fun describeAuthError(er: Int, extMsg: String): String = when (er) {
+        // 29 = Fail，Steam 的通用失败码；账号密码认证阶段出现时，
+        // 绝大多数情况就是账号或密码不对，其它可能（风控、账号状态）概率较低。
+        29 -> "登录失败：请核对账号与密码是否正确"
+        5 -> "账号或密码错误"
+        63 -> "账号不存在，请核对登录名"
+        65 -> "验证码错误或已过期，请重新获取"
+        84 -> "尝试次数过多，Steam 暂时限流，请等待几分钟后重试"
+        87 -> "登录尝试过于频繁，Steam 暂时拒绝登录。请等待 10~30 分钟后重试，" +
+            "或改用扫码登录"
+        88 -> "手机令牌验证码不正确，请核对当前显示的 5 位数字"
+        89 -> "手机令牌验证码已过期，请重新输入最新验证码"
+        93 -> "该账号未绑定手机令牌，无法使用此登录方式"
+        else -> extMsg.ifBlank { "登录被拒绝（错误码 $er）" }
+    }
+
     /** 提交 5 位手机令牌码（codeType=3）或邮箱验证码（codeType=2） */
     fun submitGuardCode(clientId: Long, steamId: Long, code: String, codeType: Int) {
         val req = PbWriter().apply {
@@ -275,11 +298,7 @@ object SteamAuth {
         }.toByteArray()
         val (er, _) = postProto("UpdateAuthSessionWithSteamGuardCode", req)
         if (er != 1) {
-            val hint = when (er) {
-                65, 88 -> "验证码错误或已过期，请核对最新 5 位令牌码"
-                else -> "验证码提交失败（错误码 $er）"
-            }
-            throw IllegalStateException(hint)
+            throw IllegalStateException(describeAuthError(er, ""))
         }
     }
 
@@ -304,6 +323,142 @@ object SteamAuth {
         )
     }
 
+    /**
+     * 静默续期：用已有的 refresh 凭据换回新的 steamLoginSecure，无需用户重新登录。
+     *
+     * 背景：`steamLoginSecure` 有效期很短（社区共识约一天），浏览器与官方客户端
+     * 每次访问 Steam 时都在后台悄悄续期，所以用户感觉「一直在线」。
+     * 本应用此前完全没有这一步，Cookie 一到期就直接失效，
+     * 表现为：库存能拉（steamId 在 URL 里，不需要登录），
+     * 但账单、上架全部 401。
+     *
+     * 链路（两个坑必须避开，均来自实测记录）：
+     * 1) Cookie 值**不能 URL 解码**。`steamRefresh_steam` 形如
+     *    `<steamid>%7C%7C<jwt>`，解成 `||` 之后服务端不认。
+     * 2) `finalizelogin` 的 `nonce` 必须传 **refresh JWT 本身**，
+     *    不是 ajaxrefresh 返回的一次性 transfer nonce。
+     *    传错会稳定返回 `{"success":false,"step":"jwt lookup","error":8}`，
+     *    而 error 8 的提示会误导成「token 无效 / 已被消费」。
+     *
+     * @return 续期成功后的完整 Cookie 串；失败返回 null。
+     */
+    fun refreshSession(cookies: String, fallbackRefreshToken: String = ""): String? {
+        val refreshRaw = cookieValue(cookies, COOKIE_REFRESH)
+        // 优先用 steamRefresh_steam 里的 JWT；没有则退回登录时保存的 refreshToken。
+        // refreshToken 由 finalizelogin 响应体给出，与 Cookie 里的 JWT 同源，
+        // 在拿不到 Cookie 时可以作为替代入口。
+        val jwt = refreshRaw?.let { raw ->
+            // 值有两种形态：`<steamid>||<jwt>` 与 URL 编码过的 `<steamid>%7C%7C<jwt>`。
+            // 浏览器实际存储的多为后者，只找 "||" 会直接失败。
+            // 这里两种都认，但**取出的 JWT 本身不做 URL 解码**
+            // （整串解码会破坏 JWT 里的字符，服务端会拒绝）。
+            val sep = raw.indexOf("||")
+            if (sep >= 0) {
+                raw.substring(sep + 2).takeIf { it.isNotBlank() }
+            } else {
+                val idx = raw.indexOf("%7C%7C", ignoreCase = true)
+                if (idx >= 0) raw.substring(idx + 6).takeIf { it.isNotBlank() } else null
+            }
+        } ?: fallbackRefreshToken.takeIf { it.isNotBlank() }
+            ?: return null
+        if (jwt.isBlank()) return null
+
+        return try {
+            val sessionId = cookieValue(cookies, "sessionid")
+                ?: ByteArray(12).also { SecureRandom().nextBytes(it) }
+                    .joinToString("") { "%02x".format(it) }
+
+            val finBody = MultipartBody.Builder().setType(MultipartBody.FORM)
+                // 坑 2：nonce 用 refresh JWT 本身
+                .addFormDataPart("nonce", jwt)
+                .addFormDataPart("sessionid", sessionId)
+                .addFormDataPart("redir", "https://steamcommunity.com/login/home/?goto=")
+                .build()
+            val finReq = Request.Builder()
+                .url(FINALIZE)
+                .header("User-Agent", UA)
+                .header("Origin", "https://steamcommunity.com")
+                .header("Referer", "https://steamcommunity.com/")
+                .header("Cookie", "$COOKIE_REFRESH=$refreshRaw")
+                .post(finBody)
+                .build()
+
+            val finJson = client.newCall(finReq).execute().use { resp ->
+                val txt = resp.body?.string() ?: ""
+                if (!resp.isSuccessful || txt.isBlank()) {
+                    Diagnostics.log("会话续期 · finalizelogin 失败（HTTP ${resp.code}）")
+                    return null
+                }
+                JSONObject(txt)
+            }
+            if (!finJson.optBoolean("success", true)) {
+                Diagnostics.log(
+                    "会话续期 · finalizelogin 返回失败 · step=${finJson.optString("step")} " +
+                        "error=${finJson.optInt("error")}"
+                )
+                return null
+            }
+            val steamId = finJson.optString("steamID")
+            val transfers = finJson.optJSONArray("transfer_info") ?: return null
+            if (steamId.isBlank()) return null
+
+            val collected = LinkedHashMap<String, String>()
+            for (i in 0 until transfers.length()) {
+                val info = transfers.getJSONObject(i)
+                val url = info.optString("url")
+                if (!url.contains("/login/settoken")) continue
+                val params = info.optJSONObject("params") ?: continue
+                val setBody = MultipartBody.Builder().setType(MultipartBody.FORM)
+                    .addFormDataPart("nonce", params.optString("nonce"))
+                    .addFormDataPart("auth", params.optString("auth"))
+                    .addFormDataPart("steamID", steamId)
+                    .build()
+                val setReq = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", UA)
+                    .header("Cookie", "sessionid=$sessionId")
+                    .header("Origin", "https://steamcommunity.com")
+                    .header("Referer", "https://steamcommunity.com/")
+                    .post(setBody)
+                    .build()
+                client.newCall(setReq).execute().use { resp ->
+                    for (sc in resp.headers("Set-Cookie")) {
+                        val kv = sc.substringBefore(";")
+                        val name = kv.substringBefore("=", "")
+                        val value = kv.substringAfter("=", "")
+                        if (name.isBlank() || value.isBlank()) continue
+                        collected[name] = value
+                    }
+                }
+            }
+            val loginSecure = collected["steamLoginSecure"] ?: return null
+            if (loginSecure.isBlank()) return null
+
+            // 新的 Cookie 串：保留原有的非会话项（如 steamCountry、Steam_Language），
+            // 再用新值覆盖 sessionid / steamLoginSecure / steamRefresh_steam。
+            val merged = LinkedHashMap<String, String>()
+            cookies.split("; ").forEach { part ->
+                val idx = part.indexOf('=')
+                if (idx > 0) merged[part.substring(0, idx)] = part.substring(idx + 1)
+            }
+            merged.putAll(collected)
+            merged["sessionid"] = sessionId
+            merged["steamLoginSecure"] = loginSecure
+            if (merged["Steam_Language"].isNullOrBlank()) merged["Steam_Language"] = "schinese"
+            merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        } catch (e: Exception) {
+            Diagnostics.logFailure("会话续期", e)
+            null
+        }
+    }
+
+    /** 从 Cookie 串里取某个键的原始值（不做 URL 解码）。 */
+    private fun cookieValue(cookies: String, name: String): String? =
+        cookies.split("; ")
+            .firstOrNull { it.startsWith("$name=") }
+            ?.substringAfter("=")
+            ?.takeIf { it.isNotBlank() }
+
     /** 用 refresh_token 走 finalizelogin + settoken 拿到 steamcommunity.com Cookie */
     fun finalizeToCookies(refreshToken: String, accountName: String): LoginTokens {
         val sessionBytes = ByteArray(12).also { SecureRandom().nextBytes(it) }
@@ -322,7 +477,17 @@ object SteamAuth {
             .post(finBody)
             .build()
 
+        // finalizelogin 自身会下发 login.steampowered.com 域的 Cookie，
+        // 其中最重要的是 steamRefresh_steam（长期续期凭据，约 180 天）。
+        // 此前这里只读响应体、丢掉全部 Set-Cookie，导致永远拿不到续期能力。
+        val loginDomainCookies = LinkedHashMap<String, String>()
         val finJson = client.newCall(finReq).execute().use { resp ->
+            for (sc in resp.headers("Set-Cookie")) {
+                val kv = sc.substringBefore(";")
+                val name = kv.substringBefore("=", "")
+                val value = kv.substringAfter("=", "")
+                if (name.isNotBlank() && value.isNotBlank()) loginDomainCookies[name] = value
+            }
             val txt = resp.body?.string() ?: ""
             if (!resp.isSuccessful || txt.isBlank()) {
                 throw IllegalStateException("换取会话失败（HTTP ${resp.code}）")
@@ -375,9 +540,23 @@ object SteamAuth {
             throw IllegalStateException("未能获取到 Steam 社区登录凭据，请重试")
         }
 
+        // 把 login 域下发的 Cookie（含 steamRefresh_steam）并入，便于后续续期使用。
+        loginDomainCookies.forEach { (k, v) ->
+            if (k != "sessionid" && !extraCookies.containsKey(k)) extraCookies[k] = v
+        }
+
         val cookieParts = StringBuilder("sessionid=$sessionId; steamLoginSecure=$loginSecure; Steam_Language=schinese")
         extraCookies.forEach { (k, v) -> cookieParts.append("; ").append(k).append("=").append(v) }
         val cookieStr = cookieParts.toString()
+        // 续期能力取决于是否拿到 steamRefresh_steam（约 180 天有效期）。
+        // 没有它，Cookie 到期后只能重新登录，这里如实记录。
+        Diagnostics.log(
+            if (extraCookies.containsKey(COOKIE_REFRESH)) {
+                "登录凭据 · 已获得长期续期凭据，到期后可自动续期"
+            } else {
+                "登录凭据 · 未获得长期续期凭据，Cookie 到期后需重新登录"
+            }
+        )
         return LoginTokens(
             steamId = steamId,
             sessionId = sessionId,

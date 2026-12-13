@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  高度由代码按屏幕比例设定上限（见 showConfirmHelp）。
+  纯 wrap_content 时 BottomSheet 会把面板撑到内容的全高，
+  超出屏幕的部分连同底部按钮一起被裁掉，ScrollView 也拿不到可滚动空间，
+  表现就是「拉不到最底下，要先把内容拽回顶部再往下滑」。
+-->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"

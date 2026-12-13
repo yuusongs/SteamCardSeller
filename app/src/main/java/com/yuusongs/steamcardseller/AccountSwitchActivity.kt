@@ -44,13 +44,13 @@ class AccountSwitchActivity : AppCompatActivity() {
             )
         }
 
-        accounts.forEach { account ->
-            list.addView(accountRow(account, account.steamId == currentId))
+        accounts.forEachIndexed { index, account ->
+            list.addView(accountRow(account, index, account.steamId == currentId))
         }
         list.addView(addAccountRow())
     }
 
-    private fun accountRow(account: StoredAccount, isCurrent: Boolean): View {
+    private fun accountRow(account: StoredAccount, index: Int, isCurrent: Boolean): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -62,7 +62,9 @@ class AccountSwitchActivity : AppCompatActivity() {
             ).apply { bottomMargin = dp(10) }
             setOnClickListener {
                 if (!isCurrent) {
-                    Diagnostics.log("切换账号页 · 选择账号")
+                    // 记录切换的目标与序号，但不记 SteamID（它是账号唯一标识，
+                    // 出现在日志里等于暴露身份）。序号按列表顺序，足够定位是哪个号。
+                    Diagnostics.log("切换账号页 · 选择账号（列表第 ${index + 1} 个）")
                     setResult(RESULT_OK, Intent().putExtra(EXTRA_STEAM_ID, account.steamId))
                     finish()
                 }

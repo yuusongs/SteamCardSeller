@@ -478,7 +478,31 @@ class SteamApi(private val cookies: String) {
      * 任一成功即返回；响应结构在解析处做兼容。
      */
     private fun fetchBillingInfoBody(): String? {
-        // 1) 官方方式：POST /market/actions?q=QueryUserBillingInfo，体里放 input_json
+        // GET 拼接是实际可用的路径（登录有效时返回 200）。放第一位，避免先打一次必然 400 的请求。
+        try {
+            val res = getRaw(
+                "https://steamcommunity.com/market/actions?q=QueryUserBillingInfo&qp=[]",
+                referer = "https://steamcommunity.com/market/",
+                withCookie = true
+            )
+            if (res.code == 200 && res.body.trim().startsWith("{")) {
+                // 只记来源与状态，不记响应体：里面有账号名等信息，
+                // 虽经脱敏，也没必要落盘。
+                Diagnostics.log("账单信息 · 获取成功")
+                return res.body
+            }
+            if (res.code == 401 || res.code == 403) {
+                // 明确的未认证：不再尝试其它端点，直接上报登录失效。
+                onAuthExpired?.invoke()
+                Diagnostics.log("账单信息 · 登录状态已失效（HTTP ${res.code}）")
+                return null
+            }
+            Diagnostics.log("账单信息 · 来源 actions(GET) · HTTP ${res.code}")
+        } catch (_: Exception) {
+            Diagnostics.log("账单信息 · 来源 actions(GET) · 请求异常")
+        }
+
+        // 兜底：POST + input_json。目前实测恒为 400，仅作为最后的尝试保留。
         try {
             val form = FormBody.Builder()
                 .add("input_json", "{}")
@@ -489,28 +513,12 @@ class SteamApi(private val cookies: String) {
                 "https://steamcommunity.com/market/"
             )
             if (res.code == 200 && res.body.trim().startsWith("{")) {
-                Diagnostics.log("账单信息 · 来源 actions(POST) · ${res.body.take(300)}")
+                Diagnostics.log("账单信息 · 获取成功（POST 兜底）")
                 return res.body
             }
             Diagnostics.log("账单信息 · 来源 actions(POST) · HTTP ${res.code}")
         } catch (_: Exception) {
             Diagnostics.log("账单信息 · 来源 actions(POST) · 请求异常")
-        }
-
-        // 2) 兜底：GET 拼接（旧路径，部分账号仍可用）
-        try {
-            val res = getRaw(
-                "https://steamcommunity.com/market/actions?q=QueryUserBillingInfo&qp=[]",
-                referer = "https://steamcommunity.com/market/",
-                withCookie = true
-            )
-            if (res.code == 200 && res.body.trim().startsWith("{")) {
-                Diagnostics.log("账单信息 · 来源 actions(GET) · ${res.body.take(300)}")
-                return res.body
-            }
-            Diagnostics.log("账单信息 · 来源 actions(GET) · HTTP ${res.code}")
-        } catch (_: Exception) {
-            Diagnostics.log("账单信息 · 来源 actions(GET) · 请求异常")
         }
         return null
     }
@@ -554,7 +562,13 @@ class SteamApi(private val cookies: String) {
             val info = data.optJSONObject("wallet_info") ?: data
             val raw = info.optString("wallet_balance")
                 .ifBlank { info.optString("balance") }
-            raw.toLongOrNull()?.let { Currency.updateWalletBalance(it) }
+            val cents = raw.toLongOrNull()
+            if (cents != null) {
+                Currency.updateWalletBalance(cents)
+            } else {
+                // 余额字段没找到时记录一次，便于对照真实结构定位字段名。
+                Diagnostics.log("钱包余额 · 字段缺失 · 响应 $body")
+            }
         } catch (_: Exception) {
             // 取不到就保持原值，界面显示上一次的数字而不是清零。
         }
@@ -692,6 +706,16 @@ class SteamApi(private val cookies: String) {
      * 而日志要能被用户放心导出，不该牵连网络出口信息。
      */
     var lastHistoryError: String = ""
+
+    /**
+     * 登录态失效时的回调（HTTP 401 / 403）。
+     *
+     * 这类失败与「网络抖动」「接口没数据」性质完全不同：
+     * 库存接口因为 steamId 在 URL 里，未登录也能拉到，
+     * 所以用户会看到「卡片正常、地区和钱包空白、上架失败」三个互不相关的现象。
+     * 只有把根因明确告诉用户，才不会让人以为是功能坏了。
+     */
+    var onAuthExpired: (() -> Unit)? = null
 
     /**
      * 汇总 Cookie 中出现了哪些键名，以及关键登录项是否存在。
@@ -877,6 +901,15 @@ class SteamApi(private val cookies: String) {
 
 
         val t = finalRes.body.trim()
+        // 401/403 是凭据失效，与「Steam 拒绝上架」不是一回事，必须分开告知。
+        if (finalRes.code == 401 || finalRes.code == 403) {
+            onAuthExpired?.invoke()
+            Diagnostics.log("上架卡牌 · 登录状态已失效（HTTP ${finalRes.code}）")
+            return JSONObject()
+                .put("success", false)
+                .put("authExpired", true)
+                .put("message", "登录已过期，请到「我的」页重新登录后再试")
+        }
         if (!t.startsWith("{")) {
             return JSONObject()
                 .put("success", false)

@@ -37,9 +37,23 @@ class DiagnosticsActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.diagnosticsClear).setOnClickListener {
-            Diagnostics.clear(this)
-            toast("已清空")
-            refresh()
+            // 清空不可撤销，且按钮就在页面上容易误触，先二次确认。
+            AlertDialog.Builder(this, R.style.DarkDialog)
+                .setTitle("清空诊断日志？")
+                .setMessage("将删除本机已记录的全部诊断日志，且无法恢复。\n" +
+                    "如果正准备反馈问题，建议先导出报告再清空。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("清空", null)
+                .show()
+                .also { dlg ->
+                    dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(0xFFEF6461.toInt())
+                    dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+                        Diagnostics.clear(this)
+                        toast("已清空")
+                        dlg.dismiss()
+                        refresh()
+                    }
+                }
         }
 
         findViewById<android.view.View>(R.id.diagnosticsExportRow).setOnClickListener { exportReport() }

@@ -166,20 +166,39 @@
                 android:textColorHint="@color/text_muted"
                 android:textSize="14sp" />
 
-            <EditText
-                android:id="@+id/passwordInput"
+            <!-- 密码框与「显示密码」按钮同处一个容器，图标叠在输入框右侧内部 -->
+            <FrameLayout
                 android:layout_width="match_parent"
                 android:layout_height="50dp"
-                android:layout_marginTop="12dp"
-                android:background="@drawable/bg_input"
-                android:hint="Steam 密码"
-                android:inputType="textPassword"
-                android:maxLines="1"
-                android:paddingStart="14dp"
-                android:paddingEnd="14dp"
-                android:textColor="@color/text"
-                android:textColorHint="@color/text_muted"
-                android:textSize="14sp" />
+                android:layout_marginTop="12dp">
+
+                <EditText
+                    android:id="@+id/passwordInput"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="@drawable/bg_input"
+                    android:hint="Steam 密码"
+                    android:inputType="textPassword"
+                    android:maxLines="1"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="46dp"
+                    android:textColor="@color/text"
+                    android:textColorHint="@color/text_muted"
+                    android:textSize="14sp" />
+
+                <!-- 点击切换明文/密文；图标随状态在睁眼与闭眼之间切换 -->
+                <ImageButton
+                    android:id="@+id/passwordToggle"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_gravity="end|center_vertical"
+                    android:layout_marginEnd="3dp"
+                    android:background="@android:color/transparent"
+                    android:contentDescription="显示或隐藏密码"
+                    android:padding="11dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_eye_hidden" />
+            </FrameLayout>
 
             <EditText
                 android:id="@+id/guardInput"
